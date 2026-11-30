@@ -122,6 +122,7 @@ func (s *Supabase) Delete(ctx context.Context, key string) error {
 
 func (s *Supabase) authorize(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+s.serviceKey)
+	req.Header.Set("apikey", s.serviceKey)
 }
 
 func (s *Supabase) objectURL(key string) (string, error) {
