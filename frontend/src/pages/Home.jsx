@@ -7,8 +7,7 @@ import { ListingCard, ListingCardSkeleton } from '../components/ListingCard'
 import { Empty, Icon, SectionHeading } from '../components/ui'
 
 const FALLBACK_CATEGORIES = [
-  { id: 'elektronik', slug: 'elektronik', name: 'Elektronik' },
-  { id: 'fotografi', slug: 'fotografi', name: 'Fotografi' },
+  { id: 'buku-referensi', slug: 'buku-referensi', name: 'Buku dan Referensi' },
   { id: 'perkakas', slug: 'perkakas', name: 'Perkakas' },
   { id: 'olahraga', slug: 'olahraga', name: 'Olahraga' },
   { id: 'alat-tulis', slug: 'alat-tulis', name: 'Alat Tulis' },
@@ -16,8 +15,7 @@ const FALLBACK_CATEGORIES = [
 ]
 
 const CATEGORY_ICONS = {
-  elektronik: 'devices',
-  fotografi: 'photo_camera',
+  'buku-referensi': 'menu_book',
   perkakas: 'handyman',
   olahraga: 'sports_soccer',
   'alat-tulis': 'edit',
@@ -26,7 +24,7 @@ const CATEGORY_ICONS = {
 
 export default function Home() {
   const { navigate } = useRouter()
-  const { isAuthenticated, ktmVerified } = useAuth()
+  const { isAuthenticated, ktmVerified, user } = useAuth()
   const [search, setSearch] = useState('')
 
   const { data: categoriesData } = useApi(() => catalogApi.categories(), [])
@@ -66,7 +64,7 @@ export default function Home() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Cari kamera, multimeter, tenda, proyektor…"
+              placeholder="Cari multimeter, tenda, buku referensi…"
               aria-label="Cari barang"
             />
             <button type="submit" className="btn btn-primary">
@@ -245,7 +243,7 @@ export default function Home() {
           </Link>
         </section>
 
-        {isAuthenticated && !ktmVerified ? (
+        {isAuthenticated && user?.role === 'mahasiswa' && !ktmVerified ? (
           <div className="notice-strip" style={{ marginTop: 16 }}>
             <Icon name="info" />
             <span>

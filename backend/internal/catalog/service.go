@@ -23,7 +23,6 @@ const (
 	minTitleLength             = 3
 	maxTitleLength             = 120
 	maxDescriptionLength       = 2000
-	maxPricePerDay             = 10_000_000
 )
 
 var jakarta = time.FixedZone("WIB", 7*60*60)
@@ -69,7 +68,7 @@ func (s *Service) Detail(ctx context.Context, id string) (Listing, error) {
 	if err != nil {
 		return Listing{}, err
 	}
-	if !listing.IsActive || !listing.OwnerVerified {
+	if hiddenReason(listing) != "" {
 		return Listing{}, ErrNotFound
 	}
 
@@ -90,6 +89,7 @@ func (s *Service) Mine(ctx context.Context, ownerID string, limit, offset int) (
 	}
 	for i := range items {
 		s.attachPhotoURLs(&items[i])
+		items[i].HiddenReason = hiddenReason(items[i])
 	}
 	return ListingPage{Items: items, Total: total, Limit: limit, Offset: offset}, nil
 }
@@ -294,6 +294,8 @@ func (s *Service) Takedown(ctx context.Context, adminID, id, reason string) (Lis
 		return Listing{}, err
 	}
 	s.logAction(ctx, adminID, "takedown_listing", id, reason)
+	s.notifyOwner(ctx, listing, "listing_takedown", "Barang diturunkan admin",
+		"\""+listing.Title+"\" tidak tampil lagi di katalog. Alasan: "+reason)
 
 	updated, err := s.store.Get(ctx, id)
 	if err != nil {
@@ -316,6 +318,8 @@ func (s *Service) Restore(ctx context.Context, adminID, id string) (Listing, err
 		return Listing{}, err
 	}
 	s.logAction(ctx, adminID, "restore_listing", id, "")
+	s.notifyOwner(ctx, listing, "listing_restore", "Barang dipulihkan",
+		"\""+listing.Title+"\" sudah diaktifkan lagi oleh admin.")
 
 	updated, err := s.store.Get(ctx, id)
 	if err != nil {
@@ -360,6 +364,12 @@ func (s *Service) deleteFile(ctx context.Context, key string) {
 	}
 }
 
+func (s *Service) notifyOwner(ctx context.Context, listing Listing, kind, title, body string) {
+	if err := s.store.Notify(ctx, listing.Owner.ID, kind, title, body, listing.ID); err != nil {
+		slog.Warn("gagal membuat notifikasi listing", "listing", listing.ID, "error", err)
+	}
+}
+
 func (s *Service) logAction(ctx context.Context, actorID, action, targetID, reason string) {
 	if err := s.store.LogAction(ctx, actorID, action, targetID, reason); err != nil {
 		slog.Warn("gagal mencatat audit listing", "action", action, "target", targetID, "error", err)
@@ -399,6 +409,8 @@ func parseSearch(params SearchParams) (Filter, error) {
 		fields["max_price"] = "max_price harus lebih besar dari min_price"
 	}
 
+	parseAvailability(params, &f, fields)
+
 	switch f.Sort {
 	case "", "newest", "price_asc", "price_desc":
 	default:
@@ -411,19 +423,51 @@ func parseSearch(params SearchParams) (Filter, error) {
 	return f, nil
 }
 
+// parseAvailability: satu tanggal saja berarti ketersediaan pada hari itu.
+func parseAvailability(params SearchParams, f *Filter, fields map[string]string) {
+	from, to := strings.TrimSpace(params.AvailableFrom), strings.TrimSpace(params.AvailableTo)
+	if from == "" && to == "" {
+		return
+	}
+	if from == "" {
+		from = to
+	}
+	if to == "" {
+		to = from
+	}
+	start, errStart := time.ParseInLocation(DateFormat, from, jakarta)
+	end, errEnd := time.ParseInLocation(DateFormat, to, jakarta)
+	switch {
+	case errStart != nil || errEnd != nil:
+		fields["available_from"] = "Format tanggal harus YYYY-MM-DD"
+	case end.Before(start):
+		fields["available_to"] = "Tanggal selesai tidak boleh sebelum tanggal mulai"
+	default:
+		f.AvailableFrom, f.AvailableTo = from, to
+		f.AvailableDays = int(end.Sub(start).Hours()/24) + 1
+	}
+}
+
 func validateListingInput(in ListingInput) (ListingInput, error) {
 	fields := map[string]string{}
 
 	in.Title = strings.TrimSpace(in.Title)
 	in.Description = strings.TrimSpace(in.Description)
+	in.RentalTerms = strings.TrimSpace(in.RentalTerms)
+	if in.MaxRentalDays == 0 {
+		in.MaxRentalDays = maxRentalDays
+	}
 	in.CategoryID = strings.ToLower(strings.TrimSpace(in.CategoryID))
 	in.CampusLocationID = strings.ToLower(strings.TrimSpace(in.CampusLocationID))
 
 	if n := utf8.RuneCountInString(in.Title); n < minTitleLength || n > maxTitleLength {
 		fields["title"] = "Judul harus 3-120 karakter"
 	}
-	if utf8.RuneCountInString(in.Description) > maxDescriptionLength {
-		fields["description"] = "Deskripsi maksimal 2000 karakter"
+	if n := utf8.RuneCountInString(in.Description); n < minDescriptionLength || n > maxDescriptionLength {
+		fields["description"] = "Deskripsi wajib diisi, 10-2000 karakter"
+	}
+	if word := prohibitedItem(in.Title, in.Description); word != "" {
+		fields["title"] = "Barang terlarang tidak boleh disewakan (terdeteksi: " + strings.ToLower(word) + ")"
 	}
 	if !uuidPattern.MatchString(in.CategoryID) {
 		fields["category_id"] = "Kategori tidak valid"
@@ -431,8 +475,20 @@ func validateListingInput(in ListingInput) (ListingInput, error) {
 	if !uuidPattern.MatchString(in.CampusLocationID) {
 		fields["campus_location_id"] = "Lokasi tidak valid"
 	}
-	if in.PricePerDay <= 0 || in.PricePerDay > maxPricePerDay {
-		fields["price_per_day"] = "Harga per hari harus 1-10.000.000"
+	if in.EstimatedValue <= 0 || in.EstimatedValue > maxEstimatedValue {
+		fields["estimated_value"] = "Nilai barang harus Rp1 sampai Rp500.000"
+	}
+	switch {
+	case in.PricePerDay <= 0 || in.PricePerDay > maxEstimatedValue:
+		fields["price_per_day"] = "Harga per hari harus Rp1 sampai Rp500.000"
+	case in.EstimatedValue > 0 && in.PricePerDay > in.EstimatedValue:
+		fields["price_per_day"] = "Harga per hari tidak boleh melebihi nilai barang"
+	}
+	if in.MaxRentalDays < 1 || in.MaxRentalDays > maxRentalDays {
+		fields["max_rental_days"] = "Durasi maksimal harus 1-30 hari"
+	}
+	if utf8.RuneCountInString(in.RentalTerms) > maxTermsLength {
+		fields["rental_terms"] = "Syarat sewa maksimal 1000 karakter"
 	}
 	if in.ConditionPercent < 1 || in.ConditionPercent > 100 {
 		fields["condition_percent"] = "Kondisi harus 1-100"

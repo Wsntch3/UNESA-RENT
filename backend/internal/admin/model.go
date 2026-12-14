@@ -15,6 +15,17 @@ type Report struct {
 	ResolutionNote *string    `json:"resolution_note,omitempty"`
 	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
+
+	ForwardedAt *time.Time   `json:"forwarded_at,omitempty"`
+	Attachments []Attachment `json:"attachments"`
+}
+
+type Attachment struct {
+	ID        string    `json:"id"`
+	Filename  string    `json:"filename"`
+	MimeType  string    `json:"mime_type"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type ReportInput struct {
@@ -26,10 +37,11 @@ type ReportInput struct {
 }
 
 type ReportFilter struct {
-	Status string `json:"status"`
-	Type   string `json:"type"`
-	Limit  int    `json:"limit"`
-	Offset int    `json:"offset"`
+	ReporterID string `json:"-"`
+	Status     string `json:"status"`
+	Type       string `json:"type"`
+	Limit      int    `json:"limit"`
+	Offset     int    `json:"offset"`
 }
 
 type ReportPage struct {

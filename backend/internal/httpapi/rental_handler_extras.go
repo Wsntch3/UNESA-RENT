@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"unesarent/backend/internal/auth"
 	"unesarent/backend/internal/rental"
@@ -72,25 +74,35 @@ func (h *RentalHandler) DocumentFile(w http.ResponseWriter, r *http.Request) {
 		h.handleError(w, "rental_document_file", err)
 		return
 	}
-	writeAttachment(w, documentFilename(doc.Type), doc.MimeType, data)
+	writeAttachment(w, documentFilename(doc.Type, doc.MimeType), doc.MimeType, data)
 }
 
-func documentFilename(docType string) string {
-	switch docType {
-	case "agreement":
-		return "surat-perjanjian-sewa.pdf"
-	case "cod_receipt":
-		return "kuitansi-cod.pdf"
-	case "handover_proof":
-		return "bukti-serah-terima.jpg"
-	case "return_proof":
-		return "bukti-pengembalian.jpg"
+func documentFilename(docType, mimeType string) string {
+	name, ok := map[string]string{
+		"agreement":        "surat-perjanjian-sewa",
+		"signed_agreement": "surat-perjanjian-bertanda-tangan",
+		"cod_receipt":      "kuitansi-cod",
+		"handover_proof":   "bukti-serah-terima",
+		"return_proof":     "bukti-pengembalian",
+	}[docType]
+	if !ok {
+		name = "dokumen-rental"
+	}
+	switch mimeType {
+	case "image/png":
+		return name + ".png"
+	case "image/jpeg":
+		return name + ".jpg"
 	default:
-		return "dokumen-rental.pdf"
+		return name + ".pdf"
 	}
 }
 
 func readProof(w http.ResponseWriter, r *http.Request) ([]byte, string, string, bool) {
+	return readUpload(w, r, "image/jpeg", "image/png")
+}
+
+func readUpload(w http.ResponseWriter, r *http.Request, allowed ...string) ([]byte, string, string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxProofBytes+(1<<20))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", "Form bukti tidak valid atau terlalu besar")
@@ -106,10 +118,6 @@ func readProof(w http.ResponseWriter, r *http.Request) ([]byte, string, string, 
 	}
 	defer file.Close()
 	mimeType := header.Header.Get("Content-Type")
-	if mimeType != "image/jpeg" && mimeType != "image/png" {
-		writeValidationError(w, map[string]string{"file": "Bukti harus JPG atau PNG"})
-		return nil, "", "", false
-	}
 	data, err := io.ReadAll(io.LimitReader(file, maxProofBytes+1))
 	if err != nil || len(data) > maxProofBytes {
 		writeError(w, http.StatusBadRequest, "file_too_large", "Ukuran bukti maksimal 10 MB")
@@ -119,7 +127,34 @@ func readProof(w http.ResponseWriter, r *http.Request) ([]byte, string, string, 
 		writeError(w, http.StatusBadRequest, "missing_file", "Bukti foto wajib diunggah")
 		return nil, "", "", false
 	}
+	// Isi file yang menentukan tipenya, bukan header dari klien.
+	if !slices.Contains(allowed, mimeType) || http.DetectContentType(data) != mimeType {
+		writeValidationError(w, map[string]string{"file": "Format berkas tidak didukung atau isinya tidak sesuai"})
+		return nil, "", "", false
+	}
 	return data, mimeType, r.FormValue("note"), true
+}
+
+func (h *RentalHandler) ConfirmAgreement(w http.ResponseWriter, r *http.Request) {
+	item, err := h.svc.ConfirmAgreement(r.Context(), userIDFromContext(r.Context()), r.PathValue("id"))
+	if err != nil {
+		h.handleError(w, "rental_agreement_confirm", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rental": item})
+}
+
+func (h *RentalHandler) SignedAgreement(w http.ResponseWriter, r *http.Request) {
+	data, mime, _, ok := readUpload(w, r, "application/pdf", "image/jpeg", "image/png")
+	if !ok {
+		return
+	}
+	doc, err := h.svc.UploadSignedAgreement(r.Context(), userIDFromContext(r.Context()), r.PathValue("id"), data, mime)
+	if err != nil {
+		h.handleError(w, "rental_agreement_signed", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"document": doc})
 }
 
 func (h *RentalHandler) COD(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +292,7 @@ func (h *RentalHandler) AdminDocumentDownload(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_body", "Isi permintaan tidak valid")
 		return
 	}
-	if n := len(strings.TrimSpace(body.Reason)); n < 10 || n > 1000 {
+	if n := utf8.RuneCountInString(strings.TrimSpace(body.Reason)); n < 10 || n > 1000 {
 		writeValidationError(w, map[string]string{"reason": "Alasan harus 10-1000 karakter"})
 		return
 	}
@@ -271,7 +306,7 @@ func (h *RentalHandler) AdminDocumentDownload(w http.ResponseWriter, r *http.Req
 		_ = h.audit.LogAction(r.Context(), userIDFromContext(r.Context()), "download_document", "rental_document",
 			doc.ID, strings.TrimSpace(body.Reason), map[string]any{"ip": ip, "user_agent": r.UserAgent()})
 	}
-	writeAttachment(w, documentFilename(doc.Type), doc.MimeType, data)
+	writeAttachment(w, documentFilename(doc.Type, doc.MimeType), doc.MimeType, data)
 }
 
 func (h *RentalHandler) AdminMessages(w http.ResponseWriter, r *http.Request) {

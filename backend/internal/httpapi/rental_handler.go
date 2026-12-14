@@ -277,7 +277,11 @@ func (h *RentalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
 			var validation *rental.ValidationError
 			switch {
 			case errors.As(err, &validation):
-				h.sendWSError(ctx, client, "validation_error", "Pesan tidak valid")
+				message := "Pesan tidak valid"
+				if text := validation.Fields["body"]; text != "" {
+					message = text
+				}
+				h.sendWSError(ctx, client, "validation_error", message)
 			case errors.Is(err, rental.ErrChatClosed):
 				h.sendWSError(ctx, client, "chat_closed", "Chat sudah ditutup untuk rental ini")
 			case errors.Is(err, rental.ErrForbidden), errors.Is(err, rental.ErrNotFound):
@@ -393,7 +397,13 @@ func (h *RentalHandler) handleError(w http.ResponseWriter, operation string, err
 		writeError(w, http.StatusConflict, "cod_incomplete", "Selesaikan serah terima dan pengembalian barang sebelum menandai selesai.")
 
 	case errors.Is(err, rental.ErrInvalidCODState):
-		writeError(w, http.StatusConflict, "cod_invalid_state", "State COD tidak memungkinkan aksi ini")
+		writeError(w, http.StatusConflict, "cod_invalid_state", "Langkah ini sudah dilakukan atau belum waktunya. Muat ulang halaman.")
+
+	case errors.Is(err, rental.ErrAgreementUnconfirmed):
+		writeError(w, http.StatusConflict, "agreement_unconfirmed", "Penyewa belum mengonfirmasi surat perjanjian")
+
+	case errors.Is(err, rental.ErrListingUnavailable):
+		writeError(w, http.StatusConflict, "listing_unavailable", "Barang sedang tidak tersedia untuk disewa")
 
 	case errors.Is(err, rental.ErrMissingProof):
 		writeValidationError(w, map[string]string{"file": "Bukti wajib diunggah"})

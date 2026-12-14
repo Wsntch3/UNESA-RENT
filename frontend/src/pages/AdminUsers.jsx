@@ -297,7 +297,7 @@ export default function AdminUsers() {
                               <Icon name="block" /> Tangguhkan
                             </button>
                           )}
-                          {!item.is_verified ? (
+                          {!item.is_verified && item.role === 'mahasiswa' && !suspended ? (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"

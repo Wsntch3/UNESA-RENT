@@ -43,6 +43,11 @@ const rentalColumns = `
 	r.total_days,
 	r.total_price,
 	r.price_per_day_snapshot,
+	r.offered_price_per_day,
+	r.listed_price_per_day,
+	r.renter_confirmed_at,
+	COALESCE(loc.name, ''),
+	l.rental_terms,
 	r.status,
 	r.rejection_reason,
 	r.approved_at,
@@ -55,6 +60,7 @@ const rentalColumns = `
 const rentalFrom = `
 	FROM rentals r
 	JOIN listings l ON l.id = r.listing_id
+	LEFT JOIN campus_locations loc ON loc.id = l.campus_location_id
 	JOIN users renter ON renter.id = r.renter_id
 	JOIN users owner ON owner.id = r.owner_id
 	LEFT JOIN LATERAL (
@@ -83,42 +89,57 @@ func (s *PostgresStore) ParticipantNIM(ctx context.Context, userID string) (stri
 	return nim, nil
 }
 
-func (s *PostgresStore) DefaultLocation(ctx context.Context) string {
-	var name string
-	if err := s.pool.QueryRow(ctx, `SELECT name FROM campus_locations ORDER BY name LIMIT 1`).Scan(&name); err != nil {
-		return "Lokasi FT UNESA"
-	}
-	return name
-}
-
-func (s *PostgresStore) ListingInfo(ctx context.Context, listingID string) (string, bool, error) {
-	var (
-		ownerID string
-		active  bool
-	)
-	err := s.pool.QueryRow(ctx,
-		`SELECT owner_id::text, is_active FROM listings WHERE id = $1::uuid`,
+func (s *PostgresStore) ListingInfo(ctx context.Context, listingID string) (ListingInfo, error) {
+	var info ListingInfo
+	err := s.pool.QueryRow(ctx, `
+		SELECT l.owner_id::text,
+		       l.is_active AND is_ktm_verified(l.owner_id)
+		           AND EXISTS (SELECT 1 FROM listing_photos p WHERE p.listing_id = l.id),
+		       l.price_per_day,
+		       l.max_rental_days
+		  FROM listings l WHERE l.id = $1::uuid`,
 		strings.TrimSpace(listingID),
-	).Scan(&ownerID, &active)
+	).Scan(&info.OwnerID, &info.Active, &info.PricePerDay, &info.MaxDays)
 	if err != nil {
-		return "", false, mapPostgresError(err)
+		return ListingInfo{}, mapPostgresError(err)
 	}
-	return ownerID, active, nil
+	return info, nil
 }
 
-func (s *PostgresStore) Create(ctx context.Context, listingID, renterID string, start, end time.Time) (Rental, error) {
+func (s *PostgresStore) Create(ctx context.Context, listingID, renterID string, start, end time.Time, offer *int) (Rental, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO rentals (listing_id, renter_id, start_date, end_date)
-		VALUES ($1::uuid, $2::uuid, $3::date, $4::date)
+		INSERT INTO rentals (listing_id, renter_id, start_date, end_date, offered_price_per_day)
+		SELECT $1::uuid, $2::uuid, $3::date, $4::date, $5::integer
+		 WHERE NOT EXISTS (
+		       SELECT 1 FROM rentals r WHERE r.listing_id = $1::uuid AND r.status = 'approved'
+		          AND daterange(r.start_date, r.end_date, '[]') && daterange($3::date, $4::date, '[]'))
 		RETURNING id::text`,
 		strings.TrimSpace(listingID), strings.TrimSpace(renterID),
-		start.Format(DateFormat), end.Format(DateFormat),
+		start.Format(DateFormat), end.Format(DateFormat), offer,
 	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Rental{}, ErrDateUnavailable
+	}
 	if err != nil {
 		return Rental{}, mapPostgresError(err)
 	}
 	return s.Get(ctx, id)
+}
+
+func (s *PostgresStore) ConfirmAgreement(ctx context.Context, rentalID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE rentals SET renter_confirmed_at = now()
+		 WHERE id = $1::uuid AND status = 'approved' AND renter_confirmed_at IS NULL`,
+		strings.TrimSpace(rentalID),
+	)
+	if err != nil {
+		return mapPostgresError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidTransition
+	}
+	return nil
 }
 
 func (s *PostgresStore) Get(ctx context.Context, id string) (Rental, error) {
@@ -296,10 +317,16 @@ func (s *PostgresStore) CreateNotification(ctx context.Context, userID, kind, ti
 	if err != nil {
 		return err
 	}
+	// jsonb harus dikirim sebagai string: simple_protocol (pooler) meng-encode []byte sebagai bytea.
+	// Notifikasi chat hanya dibuat bila belum ada yang belum dibaca untuk rental yang sama.
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO notifications (user_id, type, title, body, data)
-		VALUES ($1::uuid, $2, $3, $4, $5::jsonb)`,
-		strings.TrimSpace(userID), kind, title, body, raw,
+		SELECT $1::uuid, $2::text, $3::text, $4::text, $5::jsonb
+		 WHERE $2::text <> 'chat_message' OR NOT EXISTS (
+		       SELECT 1 FROM notifications n
+		        WHERE n.user_id = $1::uuid AND n.type = 'chat_message' AND n.read_at IS NULL
+		          AND n.data->>'rental_id' = $5::jsonb->>'rental_id')`,
+		strings.TrimSpace(userID), kind, title, body, string(raw),
 	)
 	return mapPostgresError(err)
 }
@@ -499,6 +526,11 @@ func scanRental(row pgx.Row) (Rental, error) {
 		&rental.TotalDays,
 		&rental.TotalPrice,
 		&rental.PricePerDaySnapshot,
+		&rental.OfferedPricePerDay,
+		&rental.ListedPricePerDay,
+		&rental.RenterConfirmedAt,
+		&rental.Listing.Location,
+		&rental.Listing.RentalTerms,
 		&status,
 		&rental.RejectionReason,
 		&rental.ApprovedAt,
@@ -626,10 +658,9 @@ func (s *PostgresStore) AdminStats(ctx context.Context) (RentalStats, error) {
 	rows.Close()
 
 	err = s.pool.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE status = 'approved' AND end_date < current_date),
+		SELECT (SELECT count(*) FROM rentals WHERE status = 'approved' AND end_date < current_date),
 		       count(*), COALESCE(sum(file_size_bytes), 0)
-		  FROM rentals r
-		  LEFT JOIN rental_documents d ON d.rental_id = r.id`,
+		  FROM rental_documents`,
 	).Scan(&stats.Overdue, &stats.Documents, &stats.StorageByte)
 	return stats, mapPostgresError(err)
 }
@@ -675,8 +706,10 @@ func (s *PostgresStore) ExportRows(ctx context.Context, filter RentalFilter) ([]
 }
 
 func (s *PostgresStore) EnsureCOD(ctx context.Context, rentalID string) error {
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO rental_cod (rental_id, agreed_at) VALUES ($1::uuid, now()) ON CONFLICT (rental_id) DO NOTHING`,
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO rental_cod (rental_id, agreed_at, amount_due)
+		SELECT id, now(), total_price FROM rentals WHERE id = $1::uuid
+		ON CONFLICT (rental_id) DO NOTHING`,
 		strings.TrimSpace(rentalID),
 	)
 	return mapPostgresError(err)
@@ -705,17 +738,11 @@ func (s *PostgresStore) CODAgreed(ctx context.Context, rentalID string) error {
 }
 
 func (s *PostgresStore) CODHandover(ctx context.Context, rentalID, actorID, note string, proof []byte, mimeType string) (Document, error) {
-	var docID string
-	err := s.pool.QueryRow(ctx, `
+	return s.saveProof(ctx, `
 		UPDATE rental_cod
 		   SET handover_at = now(), handover_by = $2::uuid, notes = nullif($3, ''), updated_at = now()
-		 WHERE rental_id = $1::uuid AND handover_at IS NULL
-		 RETURNING rental_id::text`, strings.TrimSpace(rentalID), strings.TrimSpace(actorID), note,
-	).Scan(&docID)
-	if err != nil {
-		return Document{}, mapPostgresError(err)
-	}
-	return s.saveProof(ctx, rentalID, "handover_proof", actorID, note, proof, mimeType)
+		 WHERE rental_id = $1::uuid AND handover_at IS NULL`,
+		rentalID, "handover_proof", actorID, note, proof, mimeType)
 }
 
 func (s *PostgresStore) CODHandoverConfirm(ctx context.Context, rentalID, actorID string) error {
@@ -735,17 +762,11 @@ func (s *PostgresStore) CODHandoverConfirm(ctx context.Context, rentalID, actorI
 }
 
 func (s *PostgresStore) CODReturn(ctx context.Context, rentalID, actorID, note string, proof []byte, mimeType string) (Document, error) {
-	var id string
-	err := s.pool.QueryRow(ctx, `
+	return s.saveProof(ctx, `
 		UPDATE rental_cod
 		   SET return_at = now(), return_by = $2::uuid, notes = coalesce(nullif($3, ''), notes), updated_at = now()
-		 WHERE rental_id = $1::uuid AND handover_confirmed_at IS NOT NULL AND return_at IS NULL
-		 RETURNING rental_id::text`, strings.TrimSpace(rentalID), strings.TrimSpace(actorID), note,
-	).Scan(&id)
-	if err != nil {
-		return Document{}, mapPostgresError(err)
-	}
-	return s.saveProof(ctx, rentalID, "return_proof", actorID, note, proof, mimeType)
+		 WHERE rental_id = $1::uuid AND handover_confirmed_at IS NOT NULL AND return_at IS NULL`,
+		rentalID, "return_proof", actorID, note, proof, mimeType)
 }
 
 func (s *PostgresStore) CODReturnConfirm(ctx context.Context, rentalID, actorID string) error {
@@ -764,40 +785,69 @@ func (s *PostgresStore) CODReturnConfirm(ctx context.Context, rentalID, actorID 
 	return nil
 }
 
-func (s *PostgresStore) CODSettle(ctx context.Context, rentalID string, in CODSettleInput) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE rental_cod
-		   SET amount_paid = $2, payment_method = $3,
-		       notes = CASE WHEN nullif($4, '') IS NULL THEN notes ELSE $4 END,
+func (s *PostgresStore) CODSettle(ctx context.Context, rentalID string, in CODSettleInput, requireReturn bool, receipt DocumentDraft) (Document, error) {
+	return s.updateCODWithDocument(ctx, rentalID, receipt, `
+		UPDATE rental_cod c
+		   SET amount_due = COALESCE(c.amount_due, r.total_price),
+		       amount_paid = $2, payment_method = $3,
+		       notes = CASE WHEN nullif($4, '') IS NULL THEN c.notes ELSE $4 END,
 		       settled_at = now(), updated_at = now()
-		 WHERE rental_id = $1::uuid`,
-		strings.TrimSpace(rentalID), in.AmountPaid, in.PaymentMethod, in.Notes,
-	)
+		  FROM rentals r
+		 WHERE c.rental_id = $1::uuid AND r.id = c.rental_id AND c.settled_at IS NULL
+		   AND (NOT $5::boolean OR c.return_confirmed_at IS NOT NULL)`,
+		strings.TrimSpace(rentalID), in.AmountPaid, in.PaymentMethod, in.Notes, requireReturn)
+}
+
+// updateCODWithDocument menjalankan perubahan state dan pencatatan dokumen secara atomik,
+// supaya klien tidak menerima error padahal state sudah berubah.
+func (s *PostgresStore) updateCODWithDocument(ctx context.Context, rentalID string, draft DocumentDraft, update string, args ...any) (Document, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return mapPostgresError(err)
+		return Document{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, update, args...)
+	if err != nil {
+		return Document{}, mapPostgresError(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrInvalidCODState
+		return Document{}, ErrInvalidCODState
 	}
-	return nil
+	doc, err := insertDocument(ctx, tx, rentalID, draft)
+	if err != nil {
+		return Document{}, err
+	}
+	return doc, mapPostgresError(tx.Commit(ctx))
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func (s *PostgresStore) SaveDocument(ctx context.Context, rentalID, docType, key, mimeType string, size int64, checksum, uploadedBy, visibility string, metadata map[string]any) (Document, error) {
-	raw, err := json.Marshal(metadata)
+	return insertDocument(ctx, s.pool, rentalID, DocumentDraft{
+		Type: docType, Key: key, MimeType: mimeType, Size: size, Checksum: checksum,
+		UploadedBy: uploadedBy, Visibility: visibility, Metadata: metadata,
+	})
+}
+
+func insertDocument(ctx context.Context, q rowQuerier, rentalID string, d DocumentDraft) (Document, error) {
+	raw, err := json.Marshal(d.Metadata)
 	if err != nil {
 		return Document{}, err
 	}
 	var uploader any
-	if strings.TrimSpace(uploadedBy) != "" {
-		uploader = strings.TrimSpace(uploadedBy)
+	if strings.TrimSpace(d.UploadedBy) != "" {
+		uploader = strings.TrimSpace(d.UploadedBy)
 	}
 	var doc Document
-	err = s.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		INSERT INTO rental_documents
 			(rental_id, type, storage_key, mime_type, file_size_bytes, checksum_sha256, uploaded_by, visibility, metadata)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9::jsonb)
 		RETURNING id::text, rental_id::text, type, mime_type, file_size_bytes, visibility, created_at`,
-		strings.TrimSpace(rentalID), docType, key, mimeType, size, checksum, uploader, visibility, raw,
+		strings.TrimSpace(rentalID), d.Type, d.Key, d.MimeType, d.Size, d.Checksum, uploader, d.Visibility, string(raw),
 	).Scan(&doc.ID, &doc.RentalID, &doc.Type, &doc.MimeType, &doc.SizeBytes, &doc.Visibility, &doc.CreatedAt)
 	if err != nil {
 		return Document{}, mapPostgresError(err)
@@ -863,7 +913,7 @@ func (s *PostgresStore) DocumentBytes(ctx context.Context, documentID string) ([
 	return io.ReadAll(file)
 }
 
-func (s *PostgresStore) saveProof(ctx context.Context, rentalID, docType, actorID, note string, proof []byte, mimeType string) (Document, error) {
+func (s *PostgresStore) saveProof(ctx context.Context, update, rentalID, docType, actorID, note string, proof []byte, mimeType string) (Document, error) {
 	if len(proof) == 0 {
 		return Document{}, ErrMissingProof
 	}
@@ -878,5 +928,8 @@ func (s *PostgresStore) saveProof(ctx context.Context, rentalID, docType, actorI
 	if err := s.files.Save(ctx, key, proof); err != nil {
 		return Document{}, err
 	}
-	return s.SaveDocument(ctx, rentalID, docType, key, mimeType, int64(len(proof)), checksumHex(proof), actorID, "participants", map[string]any{"note": note})
+	return s.updateCODWithDocument(ctx, rentalID, DocumentDraft{
+		Type: docType, Key: key, MimeType: mimeType, Size: int64(len(proof)), Checksum: checksumHex(proof),
+		UploadedBy: actorID, Visibility: "participants", Metadata: map[string]any{"note": note},
+	}, update, strings.TrimSpace(rentalID), strings.TrimSpace(actorID), note)
 }

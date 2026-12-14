@@ -276,3 +276,10 @@ func mapPostgresError(err error) error {
 
 	return err
 }
+
+func (s *PostgresStore) Notify(ctx context.Context, userID, kind, title, body string) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO notifications (user_id, type, title, body)
+		VALUES ($1::uuid, $2, $3, $4)`, userID, kind, title, body)
+	return err
+}

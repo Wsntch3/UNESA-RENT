@@ -15,6 +15,7 @@ func TestValidateListingInput(t *testing.T) {
 		CategoryID:       validUUID,
 		CampusLocationID: validUUID,
 		PricePerDay:      50000,
+		EstimatedValue:   400000,
 		ConditionPercent: 90,
 	}
 
@@ -33,7 +34,12 @@ func TestValidateListingInput(t *testing.T) {
 	}{
 		{"judul pendek", func(in *ListingInput) { in.Title = "ab" }, "title"},
 		{"harga nol", func(in *ListingInput) { in.PricePerDay = 0 }, "price_per_day"},
-		{"harga terlalu besar", func(in *ListingInput) { in.PricePerDay = 10_000_001 }, "price_per_day"},
+		{"harga terlalu besar", func(in *ListingInput) { in.PricePerDay = 10_000_000 }, "price_per_day"},
+		{"harga melebihi nilai barang", func(in *ListingInput) { in.PricePerDay = 450000 }, "price_per_day"},
+		{"nilai barang di atas batas", func(in *ListingInput) { in.EstimatedValue = 500001 }, "estimated_value"},
+		{"deskripsi kosong", func(in *ListingInput) { in.Description = "  " }, "description"},
+		{"barang terlarang", func(in *ListingInput) { in.Title = "Senapan angin" }, "title"},
+		{"durasi terlalu panjang", func(in *ListingInput) { in.MaxRentalDays = 31 }, "max_rental_days"},
 		{"kondisi di luar rentang", func(in *ListingInput) { in.ConditionPercent = 101 }, "condition_percent"},
 		{"kategori bukan uuid", func(in *ListingInput) { in.CategoryID = "bukan-uuid" }, "category_id"},
 		{"lokasi kosong", func(in *ListingInput) { in.CampusLocationID = "" }, "campus_location_id"},

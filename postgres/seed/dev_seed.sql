@@ -27,10 +27,9 @@ ON CONFLICT (code) DO UPDATE
 -- Kategori barang
 -- ---------------------------------------------------------------------------
 INSERT INTO categories (slug, name) VALUES
-    ('elektronik',  'Elektronik'),
+    ('buku-referensi', 'Buku dan Referensi'),
     ('alat-tulis',  'Alat Tulis'),
     ('olahraga',    'Olahraga'),
-    ('fotografi',   'Fotografi'),
     ('perkakas',    'Perkakas'),
     ('lainnya',     'Lainnya')
 ON CONFLICT (slug) DO NOTHING;
@@ -145,14 +144,14 @@ UPDATE ktm_verifications k
 INSERT INTO listings (id, owner_id, category_id, campus_location_id, title, description, price_per_day, condition_percent)
 SELECT l.id, u.id, c.id, cl.id, l.title, l.description, l.price_per_day, l.condition_percent
 FROM (VALUES
-    ('11111111-1111-4111-8111-111111111111'::uuid, 'elektronik', 'Gedung A FT',
-     'Kamera Canon EOS 700D',
-     'Kamera DSLR dengan lensa kit 18-55mm. Termasuk tas dan charger. Kondisi terawat, siap dipakai untuk tugas atau dokumentasi acara.',
-     75000, 90),
-    ('22222222-2222-4222-8222-222222222222'::uuid, 'elektronik', 'Gedung B FT',
-     'Proyektor Mini 1080p',
-     'Proyektor portabel 1080p dengan HDMI dan USB. Cocok untuk presentasi kelompok atau nobar.',
-     50000, 85),
+    ('11111111-1111-4111-8111-111111111111'::uuid, 'buku-referensi', 'Gedung A FT',
+     'Buku Mekanika Teknik',
+     'Buku referensi mekanika teknik. Halaman lengkap, ada sedikit catatan pensil di bab awal.',
+     5000, 90),
+    ('22222222-2222-4222-8222-222222222222'::uuid, 'lainnya', 'Gedung B FT',
+     'Multimeter Digital',
+     'Multimeter digital lengkap dengan probe. Cocok untuk praktikum dasar kelistrikan.',
+     10000, 85),
     ('33333333-3333-4333-8333-333333333333'::uuid, 'olahraga', 'Area Parkir FT',
      'Tenda Camping 4 Orang',
      'Tenda kapasitas 4 orang, sudah termasuk pasak dan flysheet. Bersih dan tidak bocor.',
@@ -169,7 +168,7 @@ ON CONFLICT (id) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
 -- Rental contoh (dev only)
--- Penyewa demo menyewa kamera milik mahasiswa demo.
+-- Penyewa demo menyewa buku milik mahasiswa demo.
 -- Tanggal memakai current_date agar selalu valid saat seed dijalankan ulang.
 -- ---------------------------------------------------------------------------
 INSERT INTO rentals (id, listing_id, renter_id, start_date, end_date)
@@ -196,7 +195,7 @@ FROM (VALUES
     ('cccccccc-cccc-4ccc-8ccc-cccccccccccc'::uuid,
      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid,
      'mahasiswa@unesarent.local',
-     'Halo, kamera bisa diambil setelah jam 4 sore di Gedung A.'),
+     'Halo, bukunya bisa diambil setelah jam 4 sore di Gedung A.'),
     ('dddddddd-dddd-4ddd-8ddd-dddddddddddd'::uuid,
      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid,
      'mahasiswa2@unesarent.local',

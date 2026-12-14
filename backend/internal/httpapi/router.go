@@ -88,6 +88,8 @@ func NewRouter(cfg config.Config, authHandler *AuthHandler, ktmHandler *KTMHandl
 		mux.Handle("POST /api/rentals/{id}/complete", requireAuth(http.HandlerFunc(rentalHandler.Complete)))
 		mux.Handle("GET /api/rentals/{id}/agreement/file", requireAuth(http.HandlerFunc(rentalHandler.AgreementFile)))
 
+		mux.Handle("POST /api/rentals/{id}/agreement/confirm", requireAuth(http.HandlerFunc(rentalHandler.ConfirmAgreement)))
+		mux.Handle("POST /api/rentals/{id}/agreement/signed", requireAuth(http.HandlerFunc(rentalHandler.SignedAgreement)))
 		mux.Handle("GET /api/rentals/{id}/documents", requireAuth(http.HandlerFunc(rentalHandler.Documents)))
 		mux.Handle("GET /api/rentals/{id}/documents/{docID}/file", requireAuth(http.HandlerFunc(rentalHandler.DocumentFile)))
 		mux.Handle("GET /api/rentals/{id}/cod", requireAuth(http.HandlerFunc(rentalHandler.COD)))
@@ -125,10 +127,15 @@ func NewRouter(cfg config.Config, authHandler *AuthHandler, ktmHandler *KTMHandl
 		requireMahasiswa := RequireRole(string(user.RoleMahasiswa))
 
 		mux.Handle("POST /api/reports", requireAuth(requireMahasiswa(http.HandlerFunc(adminHandler.CreateReport))))
+		mux.Handle("POST /api/reports/{id}/attachments", requireAuth(requireMahasiswa(http.HandlerFunc(adminHandler.AddAttachment))))
+		mux.Handle("GET /api/reports/{id}/attachments/{attachmentID}/file", requireAuth(http.HandlerFunc(adminHandler.MyAttachment)))
 		mux.Handle("GET /api/reports/mine", requireAuth(http.HandlerFunc(adminHandler.MyReports)))
 
 		mux.Handle("GET /api/admin/reports", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.Reports))))
 		mux.Handle("GET /api/admin/reports/{id}", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.ReportDetail))))
+		mux.Handle("GET /api/admin/reports/{id}/attachments/{attachmentID}/file", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.AdminAttachment))))
+		mux.Handle("GET /api/admin/reports/{id}/recap.pdf", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.ReportRecap))))
+		mux.Handle("POST /api/admin/reports/{id}/forward", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.ForwardReport))))
 		mux.Handle("POST /api/admin/reports/{id}/resolve", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.ResolveReport))))
 		mux.Handle("POST /api/admin/reports/{id}/reject", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.RejectReport))))
 

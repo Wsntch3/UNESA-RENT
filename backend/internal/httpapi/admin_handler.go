@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"unesarent/backend/internal/admin"
@@ -40,6 +41,10 @@ func (h *AdminHandler) handleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "user_verified", "Hanya akun belum terverifikasi yang bisa dihapus")
 	case errors.Is(err, admin.ErrCannotSuspendSelf), errors.Is(err, admin.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", "Tindakan tidak diizinkan")
+	case errors.Is(err, admin.ErrAttachmentLimit):
+		writeError(w, http.StatusConflict, "attachment_limit", "Lampiran maksimal 3 berkas")
+	case errors.Is(err, admin.ErrReportClosed):
+		writeError(w, http.StatusConflict, "report_closed", "Laporan sudah ditutup")
 	default:
 		slog.Error("admin handler", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Terjadi kesalahan pada server")
@@ -227,6 +232,72 @@ func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stats": stats})
 }
+
+func (h *AdminHandler) AddAttachment(w http.ResponseWriter, r *http.Request) {
+	data, mime, _, ok := readUpload(w, r, "application/pdf", "image/jpeg", "image/png")
+	if !ok {
+		return
+	}
+	if len(data) > maxAttachmentBytes {
+		writeError(w, http.StatusBadRequest, "file_too_large", "Ukuran lampiran maksimal 5 MB")
+		return
+	}
+	filename := "lampiran"
+	if _, header, err := r.FormFile("file"); err == nil {
+		filename = header.Filename
+	}
+	item, err := h.svc.AddAttachment(r.Context(), userIDFromContext(r.Context()), r.PathValue("id"), filename, mime, data)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"attachment": item})
+}
+
+func (h *AdminHandler) serveAttachment(w http.ResponseWriter, r *http.Request, userID string) {
+	item, data, err := h.svc.AttachmentFile(r.Context(), userID, r.PathValue("id"), r.PathValue("attachmentID"))
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+	writeAttachment(w, strings.NewReplacer("\"", "", "\r", "", "\n", "").Replace(item.Filename), item.MimeType, data)
+}
+
+func (h *AdminHandler) MyAttachment(w http.ResponseWriter, r *http.Request) {
+	h.serveAttachment(w, r, userIDFromContext(r.Context()))
+}
+
+func (h *AdminHandler) AdminAttachment(w http.ResponseWriter, r *http.Request) {
+	h.serveAttachment(w, r, "")
+}
+
+func (h *AdminHandler) ForwardReport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ResolutionNote string `json:"resolution_note"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "Isi permintaan tidak valid")
+		return
+	}
+	ip, ua := h.requestInfo(r)
+	report, err := h.svc.Forward(r.Context(), userIDFromContext(r.Context()), r.PathValue("id"), body.ResolutionNote, ip, ua)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+}
+
+func (h *AdminHandler) ReportRecap(w http.ResponseWriter, r *http.Request) {
+	data, err := h.svc.Recap(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+	writeAttachment(w, "laporan-unesa-rent.pdf", "application/pdf", data)
+}
+
+const maxAttachmentBytes = 5 << 20
 
 func parseCSVDate(raw string) string {
 	t, err := time.Parse("2006-01-02", raw)

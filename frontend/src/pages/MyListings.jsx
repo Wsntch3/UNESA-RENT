@@ -169,8 +169,8 @@ export default function MyListings() {
   const [deleteError, setDeleteError] = useState(null)
 
   const listings = data?.items || []
-  const active = listings.filter((item) => item.is_active)
-  const inactive = listings.filter((item) => !item.is_active)
+  const active = listings.filter((item) => !item.hidden_reason)
+  const inactive = listings.filter((item) => item.hidden_reason)
   const shown =
     filter === 'active' ? active : filter === 'inactive' ? inactive : listings
 
@@ -278,8 +278,8 @@ export default function MyListings() {
 
                   <div style={{ flex: 1, minWidth: 220 }}>
                     <div className="row-wrap">
-                      <span className={`badge ${listing.is_active ? 'badge-success' : 'badge-danger'}`}>
-                        {listing.is_active ? 'Aktif' : 'Tidak aktif'}
+                      <span className={`badge ${listing.hidden_reason ? 'badge-danger' : 'badge-success'}`}>
+                        {listing.hidden_reason ? 'Tidak aktif' : 'Aktif'}
                       </span>
                       <span className="badge badge-muted">{listing.category?.name}</span>
                       <span className="badge badge-muted">Kondisi {conditionLabel(listing.condition_percent)}</span>
@@ -292,10 +292,15 @@ export default function MyListings() {
                     <div className="price mt-2">
                       {formatRupiah(listing.price_per_day)} <small>/ hari</small>
                     </div>
+                    {listing.estimated_value ? null : (
+                      <div className="tiny muted mt-1">
+                        Nilai barang belum diisi. Lengkapi lewat tombol Edit.
+                      </div>
+                    )}
                   </div>
 
                   <div className="row-wrap" style={{ alignSelf: 'center' }}>
-                    {listing.is_active ? (
+                    {!listing.hidden_reason ? (
                       <Link to={`/barang/${listing.id}`} className="btn btn-ghost btn-sm">
                         <Icon name="visibility" /> Lihat
                       </Link>
@@ -323,11 +328,11 @@ export default function MyListings() {
                   </div>
                 </div>
 
-                {!listing.is_active && listing.takedown_reason ? (
+                {listing.hidden_reason ? (
                   <div className="alert alert-warning mt-3">
-                    <Icon name="warning" />
+                    <Icon name="visibility_off" />
                     <div className="alert-body">
-                      <strong>Dinonaktifkan admin</strong>
+                      <strong>Tidak tampil di katalog: {listing.hidden_reason}</strong>
                       {listing.takedown_reason}
                     </div>
                   </div>

@@ -48,6 +48,9 @@ func (h *ListingHandler) Search(w http.ResponseWriter, r *http.Request) {
 		Sort:     q.Get("sort"),
 		Limit:    queryInt(r, "limit", 0),
 		Offset:   queryInt(r, "offset", 0),
+
+		AvailableFrom: q.Get("available_from"),
+		AvailableTo:   q.Get("available_to"),
 	})
 	if err != nil {
 		h.handleError(w, "search_listings", err)

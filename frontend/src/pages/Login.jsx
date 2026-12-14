@@ -200,8 +200,10 @@ export default function Login({ next }) {
         <div className="alert alert-info mt-4">
           <Icon name="info" filled />
           <div className="alert-body">
-            Satu akun untuk <strong>menyewa perlengkapan</strong> sekaligus{' '}
-            <strong>menyewakan barangmu</strong>. Verifikasi KTM dilakukan setelah pendaftaran.
+            <p>
+              Satu akun untuk <strong>menyewa perlengkapan</strong> sekaligus{' '}
+              <strong>menyewakan barangmu</strong>. Verifikasi KTM dilakukan setelah pendaftaran.
+            </p>
           </div>
         </div>
 
@@ -216,7 +218,7 @@ export default function Login({ next }) {
             <Icon name="verified" filled size={13} /> KTM Terverifikasi Mahasiswa FT
           </span>
           <span className="badge badge-yellow">
-            <Icon name="place" size={13} /> COD Lobi E1 & Gazebo A9
+            <Icon name="place" size={13} /> COD di area Fakultas Teknik
           </span>
         </div>
 

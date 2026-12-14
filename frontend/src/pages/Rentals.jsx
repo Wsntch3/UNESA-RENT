@@ -10,6 +10,7 @@ import {
   rentalStatus,
   timeAgo,
 } from '../lib/format'
+import { assetUrl } from '../lib/http'
 import {
   Avatar,
   Empty,
@@ -218,7 +219,7 @@ export default function Rentals() {
             const meta = rentalStatus(item.status)
             const isOwner = item.my_role === 'owner'
             const other = isOwner ? item.renter : item.owner
-            const photo = item.listing?.cover_photo_url
+            const photo = assetUrl(item.listing?.cover_photo_url)
 
             return (
               <article className="card card-pad" key={item.id}>

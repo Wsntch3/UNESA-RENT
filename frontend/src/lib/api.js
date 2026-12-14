@@ -45,6 +45,9 @@ export const rentalApi = {
   cancel: (id, reason) =>
     request(`/api/rentals/${id}/cancel`, { method: 'POST', body: { reason } }),
   complete: (id) => request(`/api/rentals/${id}/complete`, { method: 'POST' }),
+  confirmAgreement: (id) =>
+    request(`/api/rentals/${id}/agreement/confirm`, { method: 'POST' }),
+  uploadSignedAgreement: (id, file) => upload(`/api/rentals/${id}/agreement/signed`, file),
   messages: (id, params) => request(`/api/rentals/${id}/messages${qs(params)}`),
   sendMessage: (id, body) =>
     request(`/api/rentals/${id}/messages`, { method: 'POST', body: { body } }),
@@ -100,6 +103,14 @@ export const notificationApi = {
 export const reportApi = {
   create: (body) => request('/api/reports', { method: 'POST', body }),
   mine: (params) => request(`/api/reports/mine${qs(params)}`),
+  addAttachment: (id, file) => upload(`/api/reports/${id}/attachments`, file),
+  attachmentBlobUrl: (id, attachmentID) =>
+    fetchBlobUrl(`/api/reports/${id}/attachments/${attachmentID}/file`),
+  adminAttachmentBlobUrl: (id, attachmentID) =>
+    fetchBlobUrl(`/api/admin/reports/${id}/attachments/${attachmentID}/file`),
+  recapBlobUrl: (id) => fetchBlobUrl(`/api/admin/reports/${id}/recap.pdf`),
+  forward: (id, note) =>
+    request(`/api/admin/reports/${id}/forward`, { method: 'POST', body: { resolution_note: note } }),
   adminList: (params) => request(`/api/admin/reports${qs(params)}`),
   detail: (id) => request(`/api/admin/reports/${id}`),
   resolve: (id, note) =>

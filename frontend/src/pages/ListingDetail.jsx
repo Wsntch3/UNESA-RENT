@@ -13,6 +13,8 @@ import {
   listingPhotoUrl,
   todayISO,
 } from '../lib/format'
+import { assetUrl } from '../lib/http'
+import { MAX_ITEM_VALUE } from '../lib/listingRules'
 import { ListingCard } from '../components/ListingCard'
 import { Alert, Avatar, Empty, ErrorBox, Icon, Loading } from '../components/ui'
 
@@ -26,6 +28,7 @@ export default function ListingDetail({ id }) {
   const [photoIndex, setPhotoIndex] = useState(0)
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
+  const [offer, setOffer] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const [createdRental, setCreatedRental] = useState(null)
@@ -68,7 +71,14 @@ export default function ListingDetail({ id }) {
   }, [listing])
 
   const days = daysInclusive(startDate, endDate)
-  const total = listing ? days * listing.price_per_day : 0
+  const maxDays = listing?.max_rental_days || 30
+  const tooLong = days > maxDays
+  const offerValue = offer === '' ? null : Number(offer)
+  const badOffer =
+    offerValue !== null && (!Number.isInteger(offerValue) || offerValue < 1 || offerValue > MAX_ITEM_VALUE)
+  const dailyRate = offerValue !== null && !badOffer ? offerValue : listing?.price_per_day || 0
+  const total = days * dailyRate
+  const isAdmin = user?.role === 'admin_dev'
   const isOwner = listing && user?.id === listing.owner?.id
   const conflict = Array.isArray(unavailable) && unavailable.length > 0
 
@@ -128,12 +138,27 @@ export default function ListingDetail({ id }) {
       return
     }
 
+    if (tooLong) {
+      setSubmitError({ message: `Durasi sewa barang ini maksimal ${maxDays} hari.` })
+      return
+    }
+    if (badOffer) {
+      setSubmitError({ message: 'Harga tawaran harus Rp1 sampai Rp500.000 per hari.' })
+      return
+    }
+
     setSubmitting(true)
     try {
-      const result = await rentalApi.submit(id, { start_date: startDate, end_date: endDate })
+      const result = await rentalApi.submit(id, {
+        start_date: startDate,
+        end_date: endDate,
+        offered_price_per_day:
+          offerValue !== null && offerValue !== listing.price_per_day ? offerValue : undefined,
+      })
       setCreatedRental(result.rental)
       setStartDate('')
       setEndDate('')
+      setOffer('')
       setUnavailable(null)
     } catch (err) {
       setSubmitError(err)
@@ -159,7 +184,7 @@ export default function ListingDetail({ id }) {
           <div className="gallery">
             <div className="main">
               {photos[photoIndex] ? (
-                <img src={photos[photoIndex].url} alt={listing.title} />
+                <img src={assetUrl(photos[photoIndex].url)} alt={listing.title} />
               ) : (
                 <div className="placeholder">
                   <Icon name={categoryIcon(listing.category?.slug)} size={48} />
@@ -174,7 +199,7 @@ export default function ListingDetail({ id }) {
                 </span>
               </div>
             </div>
-            {photos.slice(0, 4).map((photo, index) => (
+            {(photos.length > 1 ? photos.slice(0, 4) : []).map((photo, index) => (
               <button
                 key={photo.id || index}
                 type="button"
@@ -188,7 +213,7 @@ export default function ListingDetail({ id }) {
                   background: 'var(--subtle)',
                 }}
               >
-                <img src={photo.url} alt={`${listing.title} foto ${index + 1}`} />
+                <img src={assetUrl(photo.url)} alt={`${listing.title} foto ${index + 1}`} />
               </button>
             ))}
           </div>
@@ -244,7 +269,26 @@ export default function ListingDetail({ id }) {
                 <span>Tarif sewa</span>
                 <strong>{formatRupiah(listing.price_per_day)} / hari</strong>
               </div>
+              <div className="spec">
+                <span>Durasi maksimal</span>
+                <strong>{maxDays} hari per pengajuan</strong>
+              </div>
+              {listing.estimated_value ? (
+                <div className="spec">
+                  <span>Perkiraan nilai barang</span>
+                  <strong>{formatRupiah(listing.estimated_value)}</strong>
+                </div>
+              ) : null}
             </div>
+
+            {listing.rental_terms ? (
+              <>
+                <h2 className="section-title mt-6" style={{ fontSize: 18 }}>Ketentuan sewa</h2>
+                <p className="body-text mt-2" style={{ whiteSpace: 'pre-line', lineHeight: 1.65 }}>
+                  {listing.rental_terms}
+                </p>
+              </>
+            ) : null}
 
             {listing.blocked_periods?.length ? (
               <>
@@ -330,8 +374,39 @@ export default function ListingDetail({ id }) {
                     value={endDate}
                     onChange={(event) => setEndDate(event.target.value)}
                   />
-                  <span className="hint">Tanggal selesai termasuk hari terakhir sewa.</span>
+                  <span className="hint">
+                    Tanggal selesai termasuk hari terakhir sewa. Maksimal {maxDays} hari.
+                  </span>
                 </div>
+                <div className="field">
+                  <label className="label" htmlFor="offer">
+                    Tawar harga per hari <span className="muted">(opsional)</span>
+                  </label>
+                  <input
+                    id="offer"
+                    type="number"
+                    inputMode="numeric"
+                    className="input"
+                    min="1"
+                    max={MAX_ITEM_VALUE}
+                    value={offer}
+                    onChange={(event) => setOffer(event.target.value)}
+                    placeholder={String(listing.price_per_day)}
+                  />
+                  {badOffer ? (
+                    <span className="field-error">Isi Rp1 sampai Rp500.000.</span>
+                  ) : (
+                    <span className="hint">
+                      Kosongkan untuk memakai harga penyedia. Tawaran berlaku jika pengajuan disetujui.
+                    </span>
+                  )}
+                </div>
+
+                {tooLong ? (
+                  <Alert tone="warning" icon="event_busy" title="Terlalu lama">
+                    Barang ini bisa disewa maksimal {maxDays} hari.
+                  </Alert>
+                ) : null}
 
                 {days > 0 ? (
                   <div>
@@ -340,7 +415,10 @@ export default function ListingDetail({ id }) {
                       <dd>{days} hari</dd>
                     </dl>
                     <dl className="kv">
-                      <dt>{formatRupiah(listing.price_per_day)} × {days} hari</dt>
+                      <dt>
+                        {formatRupiah(dailyRate)} × {days} hari
+                        {dailyRate !== listing.price_per_day ? ' (tawaranmu)' : ''}
+                      </dt>
                       <dd>{formatRupiah(total)}</dd>
                     </dl>
                     <dl className="kv total">
@@ -376,6 +454,8 @@ export default function ListingDetail({ id }) {
                   >
                     <Icon name="login" /> Masuk untuk menyewa
                   </Link>
+                ) : isAdmin ? (
+                  <p className="hint">Akun admin tidak bisa mengajukan sewa.</p>
                 ) : !ktmVerified ? (
                   <Link to="/profil" className="btn btn-primary btn-block">
                     <Icon name="verified_user" /> Verifikasi KTM dulu
@@ -384,7 +464,7 @@ export default function ListingDetail({ id }) {
                   <button
                     type="submit"
                     className="btn btn-primary btn-block btn-lg"
-                    disabled={submitting || !startDate || !endDate || days < 1 || conflict}
+                    disabled={submitting || !startDate || !endDate || days < 1 || conflict || tooLong || badOffer}
                   >
                     {submitting ? <span className="spinner" /> : <Icon name="send" />}
                     {submitting ? 'Mengirim…' : 'Ajukan Sewa'}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from '../router'
 import { catalogApi } from '../lib/api'
 import { useApi } from '../lib/useApi'
+import { todayISO } from '../lib/format'
 import { ListingCard, ListingCardSkeleton } from '../components/ListingCard'
 import { Empty, ErrorBox, Icon, PageHeader } from '../components/ui'
 
@@ -29,6 +30,8 @@ export default function Catalog() {
   const [location, setLocation] = useState('')
   const [price, setPrice] = useState('')
   const [sort, setSort] = useState('newest')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const [offset, setOffset] = useState(0)
 
   useEffect(() => {
@@ -55,6 +58,10 @@ export default function Catalog() {
 
   const params = useMemo(() => {
     const p = { q: appliedQ, category, location, sort, limit: LIMIT, offset }
+    if (from) {
+      p.available_from = from
+      p.available_to = to || from
+    }
     if (price === 'low') p.max_price = 20000
     if (price === 'mid') {
       p.min_price = 20000
@@ -62,13 +69,13 @@ export default function Catalog() {
     }
     if (price === 'high') p.min_price = 50000
     return p
-  }, [appliedQ, category, location, price, sort, offset])
+  }, [appliedQ, category, location, price, sort, from, to, offset])
 
   const { data, loading, error, reload } = useApi(() => catalogApi.search(params), [params])
 
   const items = data?.items || []
   const total = data?.total || 0
-  const hasFilter = Boolean(appliedQ || category || location || price || sort !== 'newest')
+  const hasFilter = Boolean(appliedQ || category || location || price || from || sort !== 'newest')
 
   const reset = () => {
     setSearchInput('')
@@ -77,6 +84,8 @@ export default function Catalog() {
     setLocation('')
     setPrice('')
     setSort('newest')
+    setFrom('')
+    setTo('')
     setOffset(0)
   }
 
@@ -137,6 +146,34 @@ export default function Catalog() {
               <Icon name="restart_alt" /> Reset
             </button>
           ) : null}
+        </div>
+
+        <div className="date-filter mt-3">
+          <span className="label">Tersedia pada</span>
+          <input
+            type="date"
+            className="input"
+            min={todayISO()}
+            value={from}
+            onChange={(event) => {
+              const value = event.target.value
+              setFrom(value)
+              setTo((current) => (!value || (current && current >= value) ? current : value))
+              if (!value) setTo('')
+              setOffset(0)
+            }}
+            aria-label="Tersedia mulai tanggal"
+          />
+          <span className="muted">sampai</span>
+          <input
+            type="date"
+            className="input"
+            min={from || todayISO()}
+            value={to}
+            disabled={!from}
+            onChange={change(setTo)}
+            aria-label="Tersedia sampai tanggal"
+          />
         </div>
 
         <div className="chip-row mt-4">
@@ -227,7 +264,7 @@ export default function Catalog() {
             ) : null
           }
         >
-          Coba kata kunci lain, ubah kategori, atau longgarkan filter harga.
+          Coba kata kunci lain, ubah kategori atau tanggal, atau longgarkan filter harga.
         </Empty>
       )}
     </div>

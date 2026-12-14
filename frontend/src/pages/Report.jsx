@@ -5,6 +5,14 @@ import { reportApi } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { formatDateTime, timeAgo } from '../lib/format'
 import {
+  ATTACHMENT_ACCEPT,
+  MAX_ATTACHMENTS,
+  REPORT_TYPES,
+  attachmentProblem,
+  reportTypeLabel,
+} from '../lib/reports'
+import { AttachmentList } from '../components/Attachments'
+import {
   Alert,
   Empty,
   ErrorBox,
@@ -13,14 +21,6 @@ import {
   Loading,
   PageHeader,
 } from '../components/ui'
-
-const TYPES = [
-  { value: 'technical', label: 'Masalah teknis' },
-  { value: 'safety', label: 'Keamanan barang' },
-  { value: 'fraud', label: 'Penipuan' },
-  { value: 'harassment', label: 'Pelecehan' },
-  { value: 'other', label: 'Lainnya' },
-]
 
 const STATUS_LABELS = {
   open: { label: 'Terbuka', tone: 'warning' },
@@ -32,12 +32,14 @@ const STATUS_LABELS = {
 export default function Report() {
   const { query } = useLocation()
   const { user } = useAuth()
-  const [type, setType] = useState('technical')
+  const [type, setType] = useState(query.rental ? 'damage' : 'technical')
   const [subject, setSubject] = useState('')
   const [body, setBody] = useState('')
   const [errors, setErrors] = useState(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState(null)
+  const [files, setFiles] = useState([])
+  const [uploadingTo, setUploadingTo] = useState(null)
 
   const rentalID = query.rental || ''
   const listingID = query.listing || ''
@@ -45,7 +47,7 @@ export default function Report() {
 
   const validate = () => {
     const fields = {}
-    if (!TYPES.some((item) => item.value === type)) fields.type = 'Jenis laporan tidak valid.'
+    if (!REPORT_TYPES.some((item) => item.value === type)) fields.type = 'Jenis laporan tidak valid.'
     if (subject.trim().length < 3 || subject.trim().length > 150) {
       fields.subject = 'Judul harus 3-150 karakter.'
     }
@@ -63,17 +65,26 @@ export default function Report() {
     setBusy(true)
     setFeedback(null)
     try {
-      await reportApi.create({
+      const created = await reportApi.create({
         type,
         subject: subject.trim(),
         body: body.trim(),
         rental_id: rentalID || undefined,
         listing_id: listingID || undefined,
       })
-      setFeedback({
-        tone: 'success',
-        message: 'Laporan terkirim. Tim admin BEM FT akan meninjau dan memberi kabar lewat notifikasi.',
-      })
+      const failed = await uploadAttachments(created.report.id, files)
+      setFeedback(
+        failed
+          ? {
+              tone: 'error',
+              message: `Laporan terkirim, tetapi ${failed} bukti gagal diunggah. Tambahkan lagi dari daftar Laporan saya.`,
+            }
+          : {
+              tone: 'success',
+              message: 'Laporan terkirim. Tim admin BEM FT akan meninjau dan memberi kabar lewat notifikasi.',
+            },
+      )
+      setFiles([])
       setSubject('')
       setBody('')
       setType('technical')
@@ -88,6 +99,51 @@ export default function Report() {
   }
 
   const reports = mineQuery.data?.items || []
+
+  async function uploadAttachments(reportID, list) {
+    let failed = 0
+    for (const file of list) {
+      try {
+        await reportApi.addAttachment(reportID, file)
+      } catch {
+        failed += 1
+      }
+    }
+    return failed
+  }
+
+  const pickFiles = (event) => {
+    const picked = Array.from(event.target.files || [])
+    event.target.value = ''
+    const problem = picked.map(attachmentProblem).find(Boolean)
+    const next = [...files, ...picked.filter((file) => !attachmentProblem(file))]
+    setErrors((prev) => ({
+      ...prev,
+      files: problem || (next.length > MAX_ATTACHMENTS ? `Maksimal ${MAX_ATTACHMENTS} berkas.` : undefined),
+    }))
+    setFiles(next.slice(0, MAX_ATTACHMENTS))
+  }
+
+  const addToReport = async (report, event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const problem = attachmentProblem(file)
+    if (problem) {
+      setFeedback({ tone: 'error', message: problem })
+      return
+    }
+    setUploadingTo(report.id)
+    try {
+      await reportApi.addAttachment(report.id, file)
+      setFeedback({ tone: 'success', message: `Bukti ditambahkan ke "${report.subject}".` })
+      await mineQuery.reload()
+    } catch (err) {
+      setFeedback({ tone: 'error', message: err.message })
+    } finally {
+      setUploadingTo(null)
+    }
+  }
 
   return (
     <div className="container page">
@@ -136,7 +192,7 @@ export default function Report() {
                 value={type}
                 onChange={(event) => setType(event.target.value)}
               >
-                {TYPES.map((item) => (
+                {REPORT_TYPES.map((item) => (
                   <option key={item.value} value={item.value}>{item.label}</option>
                 ))}
               </select>
@@ -166,6 +222,45 @@ export default function Report() {
               <span className="hint">Minimal 10 karakter. Maksimal 5000 karakter.</span>
             </Field>
 
+            <div className="field">
+              <span className="label">
+                Bukti <span className="muted">(opsional)</span>
+              </span>
+              <div>
+                <label className="btn btn-outline btn-sm file-btn">
+                  <Icon name="attach_file" /> Pilih berkas
+                  <input
+                    type="file"
+                    accept={ATTACHMENT_ACCEPT}
+                    multiple
+                    className="visually-hidden"
+                    onChange={pickFiles}
+                  />
+                </label>
+              </div>
+              {files.length ? (
+                <div className="attachment-list">
+                  {files.map((file, index) => (
+                    <button
+                      key={`${file.name}-${index}`}
+                      type="button"
+                      className="attachment"
+                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== index))}
+                      aria-label={`Hapus ${file.name}`}
+                    >
+                      <span className="truncate">{file.name}</span>
+                      <Icon name="close" size={15} />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {errors?.files ? (
+                <span className="field-error">{errors.files}</span>
+              ) : (
+                <span className="hint">Maksimal {MAX_ATTACHMENTS} berkas PDF/JPG/PNG, 5 MB per berkas.</span>
+              )}
+            </div>
+
             <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
               {busy ? <span className="spinner" /> : <Icon name="send" />}
               Kirim Laporan
@@ -182,7 +277,7 @@ export default function Report() {
           </div>
 
           {mineQuery.error ? <ErrorBox error={mineQuery.error} onRetry={mineQuery.reload} /> : null}
-          {mineQuery.loading ? <Loading label="Memuat laporan…" /> : null}
+          {mineQuery.loading && !mineQuery.data ? <Loading label="Memuat laporan…" /> : null}
 
           {!mineQuery.loading && !mineQuery.error && !reports.length ? (
             <Empty icon="flag" title="Belum ada laporan">
@@ -199,7 +294,7 @@ export default function Report() {
                     <div className="party-body">
                       <div className="party-name">{item.subject}</div>
                       <div className="party-meta">
-                        {TYPES.find((entry) => entry.value === item.type)?.label || item.type} ·{' '}
+                        {reportTypeLabel(item.type)} ·{' '}
                         {timeAgo(item.created_at)}
                       </div>
                       {item.resolution_note ? (
@@ -207,6 +302,27 @@ export default function Report() {
                       ) : null}
                       {item.resolved_at ? (
                         <div className="tiny muted">Ditutup {formatDateTime(item.resolved_at)}</div>
+                      ) : null}
+                      {item.forwarded_at ? (
+                        <div className="tiny muted">Diteruskan ke Fakultas {formatDateTime(item.forwarded_at)}</div>
+                      ) : null}
+                      <AttachmentList
+                        items={item.attachments}
+                        load={(attachmentID) => reportApi.attachmentBlobUrl(item.id, attachmentID)}
+                      />
+                      {['open', 'in_review'].includes(item.status) &&
+                      (item.attachments?.length || 0) < MAX_ATTACHMENTS ? (
+                        <label className="btn btn-ghost btn-sm file-btn mt-2">
+                          {uploadingTo === item.id ? <span className="spinner" /> : <Icon name="attach_file" />}
+                          Tambah bukti
+                          <input
+                            type="file"
+                            accept={ATTACHMENT_ACCEPT}
+                            className="visually-hidden"
+                            disabled={uploadingTo === item.id}
+                            onChange={(event) => addToReport(item, event)}
+                          />
+                        </label>
                       ) : null}
                     </div>
                     <span className={`badge badge-${meta.tone}`}>{meta.label}</span>
@@ -219,10 +335,12 @@ export default function Report() {
       </div>
 
       {user ? (
-        <Alert tone="info" icon="lock" title="Kerja sama dengan admin">
-          Laporan hanya dapat dilihat oleh pelapor dan tim admin. Informasi kontak pribadi tidak
-          diperlukan untuk menindaklanjuti laporan.
-        </Alert>
+        <div className="mt-4">
+          <Alert tone="info" icon="lock" title="Kerja sama dengan admin">
+            Laporan hanya dapat dilihat oleh pelapor dan tim admin. Informasi kontak pribadi tidak
+            diperlukan untuk menindaklanjuti laporan.
+          </Alert>
+        </div>
       ) : null}
     </div>
   )

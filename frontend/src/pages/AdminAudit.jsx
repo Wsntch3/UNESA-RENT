@@ -28,6 +28,10 @@ const ACTIONS = [
   { value: 'takedown_listing', label: 'Turunkan listing' },
   { value: 'restore_listing', label: 'Pulihkan listing' },
   { value: 'verify_ktm', label: 'Verifikasi KTM' },
+  { value: 'reject_ktm', label: 'Tolak KTM' },
+  { value: 'view_ktm_file', label: 'Lihat berkas KTM' },
+  { value: 'approve_template', label: 'Setujui templat surat' },
+  { value: 'forward_report', label: 'Teruskan laporan ke Fakultas' },
   { value: 'revoke_ktm', label: 'Cabut KTM' },
 ]
 
@@ -38,6 +42,8 @@ const TARGET_LABELS = {
   rental: 'Sewa',
   rental_document: 'Dokumen',
   ktm: 'KTM',
+  ktm_verification: 'KTM',
+  letter_template: 'Templat surat',
   chat: 'Chat',
 }
 

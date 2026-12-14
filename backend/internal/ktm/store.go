@@ -14,4 +14,5 @@ type Store interface {
 	MarkRevoked(ctx context.Context, id, reviewerID, reason string) error
 
 	LogAction(ctx context.Context, actorID, action, targetID, reason string) error
+	Notify(ctx context.Context, userID, kind, title, body string) error
 }

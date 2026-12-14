@@ -3,14 +3,22 @@ package admin
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"unesarent/backend/internal/rental"
 )
+
+var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var (
 	ErrForbidden         = errors.New("akses ditolak")
 	ErrInvalidActor      = errors.New("admin tidak ditemukan")
 	ErrCannotSuspendSelf = errors.New("tidak bisa menangguhkan akun sendiri")
+	ErrAttachmentLimit   = errors.New("jumlah lampiran sudah maksimal")
+	ErrReportClosed      = errors.New("laporan sudah ditutup")
 )
 
 type ValidationError struct {
@@ -21,6 +29,13 @@ func (e *ValidationError) Error() string { return "validasi gagal" }
 
 type Service struct {
 	store *PostgresStore
+	files rental.Storage
+}
+
+// WithFiles mengaktifkan lampiran laporan.
+func (s *Service) WithFiles(files rental.Storage) *Service {
+	s.files = files
+	return s
 }
 
 func NewService(store *PostgresStore) *Service {
@@ -49,7 +64,7 @@ func (s *Service) CreateReport(ctx context.Context, reporterID string, in Report
 	fields := map[string]string{}
 	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
 	switch in.Type {
-	case "technical", "safety", "fraud", "harassment", "other":
+	case "damage", "loss", "late", "mismatch", "technical", "safety", "fraud", "harassment", "other":
 	default:
 		fields["type"] = "Jenis laporan tidak valid"
 	}
@@ -61,6 +76,32 @@ func (s *Service) CreateReport(ctx context.Context, reporterID string, in Report
 	if n := utf8.RuneCountInString(in.Body); n < 10 || n > 5000 {
 		fields["body"] = "Isi laporan harus 10-5000 karakter"
 	}
+	in.RentalID = strings.TrimSpace(in.RentalID)
+	if in.RentalID != "" {
+		ok := uuidPattern.MatchString(in.RentalID)
+		if ok {
+			var err error
+			if ok, err = s.store.IsRentalParticipant(ctx, in.RentalID, reporterID); err != nil {
+				return Report{}, err
+			}
+		}
+		if !ok {
+			fields["rental_id"] = "Sewa tidak ditemukan di akunmu"
+		}
+	}
+	in.ListingID = strings.TrimSpace(in.ListingID)
+	if in.ListingID != "" {
+		ok := uuidPattern.MatchString(in.ListingID)
+		if ok {
+			var err error
+			if ok, err = s.store.ListingExists(ctx, in.ListingID); err != nil {
+				return Report{}, err
+			}
+		}
+		if !ok {
+			fields["listing_id"] = "Barang tidak ditemukan"
+		}
+	}
 	if len(fields) > 0 {
 		return Report{}, &ValidationError{Fields: fields}
 	}
@@ -68,28 +109,15 @@ func (s *Service) CreateReport(ctx context.Context, reporterID string, in Report
 }
 
 func (s *Service) MyReports(ctx context.Context, userID string, limit, offset int) (ReportPage, error) {
-	items, total, err := s.store.Reports(ctx, ReportFilter{Limit: clamp(limit, 20, 60), Offset: offset})
+	limit = clamp(limit, 20, 60)
+	if offset < 0 {
+		offset = 0
+	}
+	items, total, err := s.store.Reports(ctx, ReportFilter{ReporterID: userID, Limit: limit, Offset: offset})
 	if err != nil {
 		return ReportPage{}, err
 	}
-	filtered := make([]Report, 0)
-	for _, item := range items {
-		if item.ReporterID == userID {
-			filtered = append(filtered, item)
-		}
-	}
-
-	all, _, err := s.store.Reports(ctx, ReportFilter{Limit: 10000})
-	if err != nil {
-		return ReportPage{}, err
-	}
-	total = 0
-	for _, item := range all {
-		if item.ReporterID == userID {
-			total++
-		}
-	}
-	return ReportPage{Items: filtered, Total: total, Limit: clamp(limit, 20, 60), Offset: offset}, nil
+	return ReportPage{Items: items, Total: total, Limit: limit, Offset: offset}, nil
 }
 
 func (s *Service) Report(ctx context.Context, id string) (Report, error) {
@@ -127,11 +155,25 @@ func (s *Service) ResolveReport(ctx context.Context, adminID, id, action, note s
 		actionName = "reject_report"
 		title = "Laporan ditolak"
 	}
-	_ = s.store.LogAction(ctx, adminID, actionName, "report", id, strings.TrimSpace(note), map[string]any{"ip": ip, "user_agent": userAgent})
-	_ = s.store.Notify(ctx, report.ReporterID, title,
+	s.audit(ctx, adminID, actionName, "report", id, note, ip, userAgent)
+	s.notify(ctx, report.ReporterID, "report_status", title,
 		"Laporan Anda \""+report.Subject+"\" telah "+map[string]string{"resolved": "diselesaikan", "rejected": "ditolak"}[status]+".",
 		map[string]any{"report_id": id, "status": status})
 	return report, nil
+}
+
+// audit dan notify dipanggil setelah perubahan tersimpan, jadi kegagalannya hanya dicatat.
+func (s *Service) audit(ctx context.Context, adminID, action, targetType, targetID, reason, ip, userAgent string) {
+	if err := s.store.LogAction(ctx, adminID, action, targetType, targetID, strings.TrimSpace(reason),
+		map[string]any{"ip": ip, "user_agent": userAgent}); err != nil {
+		slog.Error("gagal mencatat audit log", "action", action, "target", targetID, "error", err)
+	}
+}
+
+func (s *Service) notify(ctx context.Context, userID, kind, title, body string, data map[string]any) {
+	if err := s.store.Notify(ctx, userID, kind, title, body, data); err != nil {
+		slog.Warn("gagal membuat notifikasi", "user", userID, "type", kind, "error", err)
+	}
 }
 
 func (s *Service) Users(ctx context.Context, f UserFilter) (UserPage, error) {
@@ -161,7 +203,10 @@ func (s *Service) Suspend(ctx context.Context, adminID, id, reason, ip, userAgen
 	if err := s.store.SetUserStatus(ctx, id, "suspended"); err != nil {
 		return err
 	}
-	return s.store.LogAction(ctx, adminID, "suspend_user", "user", id, strings.TrimSpace(reason), map[string]any{"ip": ip, "user_agent": userAgent})
+	s.audit(ctx, adminID, "suspend_user", "user", id, reason, ip, userAgent)
+	s.notify(ctx, id, "account_suspended", "Akun ditangguhkan",
+		"Akunmu ditangguhkan admin. Alasan: "+strings.TrimSpace(reason), map[string]any{})
+	return nil
 }
 
 func (s *Service) Reactivate(ctx context.Context, adminID, id, reason, ip, userAgent string) error {
@@ -171,7 +216,9 @@ func (s *Service) Reactivate(ctx context.Context, adminID, id, reason, ip, userA
 	if err := s.store.SetUserStatus(ctx, id, "active"); err != nil {
 		return err
 	}
-	return s.store.LogAction(ctx, adminID, "reactivate_user", "user", id, strings.TrimSpace(reason), map[string]any{"ip": ip, "user_agent": userAgent})
+	s.audit(ctx, adminID, "reactivate_user", "user", id, reason, ip, userAgent)
+	s.notify(ctx, id, "account_reactivated", "Akun aktif kembali", "Penangguhan akunmu sudah dicabut.", map[string]any{})
+	return nil
 }
 
 func (s *Service) DeleteUser(ctx context.Context, adminID, id, reason, ip, userAgent string) error {
@@ -181,7 +228,8 @@ func (s *Service) DeleteUser(ctx context.Context, adminID, id, reason, ip, userA
 	if err := s.store.DeleteUnverifiedUser(ctx, id); err != nil {
 		return err
 	}
-	return s.store.LogAction(ctx, adminID, "delete_unverified_user", "user", id, strings.TrimSpace(reason), map[string]any{"ip": ip, "user_agent": userAgent})
+	s.audit(ctx, adminID, "delete_unverified_user", "user", id, reason, ip, userAgent)
+	return nil
 }
 
 func (s *Service) Audit(ctx context.Context, f AuditFilter) (AuditPage, error) {

@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	documentKeyPattern = regexp.MustCompile(`^rentals/[0-9a-f-]{36}/[0-9a-f]{32}\.(pdf|jpg|png)$`)
+	documentKeyPattern = regexp.MustCompile(`^(?:rentals|reports)/[0-9a-f-]{36}/[0-9a-f]{32}\.(pdf|jpg|png)$`)
 	ErrFileNotFound    = errors.New("file dokumen tidak ditemukan")
 )
 
@@ -67,9 +67,14 @@ func (s *LocalStorage) Delete(_ context.Context, key string) error {
 }
 
 func newDocumentKey(rentalID, ext string) (string, error) {
+	return NewFileKey("rentals", rentalID, ext)
+}
+
+// NewFileKey membuat key penyimpanan privat di bawah folder "rentals" atau "reports".
+func NewFileKey(folder, id, ext string) (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "rentals/" + rentalID + "/" + hex.EncodeToString(b) + ext, nil
+	return folder + "/" + id + "/" + hex.EncodeToString(b) + ext, nil
 }

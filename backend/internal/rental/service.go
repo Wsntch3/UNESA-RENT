@@ -23,6 +23,7 @@ const (
 	maxRentalDays    = 30
 	maxAvailability  = 90
 	maxMessageLength = 2000
+	maxAmountPaid    = 100_000_000
 )
 
 var jakarta = time.FixedZone("WIB", 7*60*60)
@@ -123,18 +124,34 @@ func (s *Service) Submit(ctx context.Context, renterID, listingID string, in Dat
 		return Rental{}, ErrNotVerified
 	}
 
-	ownerID, active, err := s.store.ListingInfo(ctx, listingID)
+	info, err := s.store.ListingInfo(ctx, listingID)
 	if err != nil {
 		return Rental{}, err
 	}
-	if ownerID == strings.TrimSpace(renterID) {
+	if info.OwnerID == strings.TrimSpace(renterID) {
 		return Rental{}, ErrForbidden
 	}
-	if !active {
-		return Rental{}, ErrInvalidTransition
+	if !info.Active {
+		return Rental{}, ErrListingUnavailable
+	}
+	if info.MaxDays > 0 && daysBetween(start, end)+1 > info.MaxDays {
+		return Rental{}, &ValidationError{Fields: map[string]string{
+			"end_date": fmt.Sprintf("Barang ini bisa disewa maksimal %d hari", info.MaxDays),
+		}}
+	}
+	offer := in.OfferedPricePerDay
+	if offer != nil {
+		if *offer < 1 || *offer > info.PricePerDay {
+			return Rental{}, &ValidationError{Fields: map[string]string{
+				"offered_price_per_day": "Tawaran harus di atas Rp0 dan tidak melebihi " + money(info.PricePerDay),
+			}}
+		}
+		if *offer == info.PricePerDay {
+			offer = nil
+		}
 	}
 
-	rental, err := s.store.Create(ctx, listingID, renterID, start, end)
+	rental, err := s.store.Create(ctx, listingID, renterID, start, end, offer)
 	if err != nil {
 		return Rental{}, err
 	}
@@ -143,7 +160,7 @@ func (s *Service) Submit(ctx context.Context, renterID, listingID string, in Dat
 	s.addEvent(ctx, rental.ID, nil, pending, renterID, nil)
 	s.notify(ctx, rental.Owner.ID, "rental_requested",
 		"Pengajuan sewa baru",
-		fmt.Sprintf("%s mengajukan sewa %s.", rental.Renter.Name, rental.Listing.Title),
+		submitMessage(rental),
 		rental.ID)
 
 	return s.decorate(rental, renterID), nil
@@ -214,8 +231,12 @@ func (s *Service) Approve(ctx context.Context, ownerID, id string) (Rental, erro
 	s.addEvent(ctx, rental.ID, &from, StatusApproved, ownerID, nil)
 	s.notify(ctx, rental.Renter.ID, "rental_approved",
 		"Pengajuan sewa disetujui",
-		fmt.Sprintf("%s menyetujui sewa %s.", rental.Owner.Name, rental.Listing.Title),
+		fmt.Sprintf("%s menyetujui sewa %s. Baca lalu konfirmasi surat perjanjiannya.", rental.Owner.Name, rental.Listing.Title),
 		rental.ID)
+	// Muat ulang supaya surat memuat waktu persetujuan penyedia.
+	if fresh, err := s.store.Get(ctx, rental.ID); err == nil {
+		rental = fresh
+	}
 	if err := s.prepareAgreement(ctx, rental); err != nil {
 		slog.Warn("gagal membuat perjanjian COD", "rental", rental.ID, "error", err)
 	}
@@ -396,6 +417,11 @@ func (s *Service) SendMessage(ctx context.Context, userID, rentalID, body string
 			"body": fmt.Sprintf("Pesan harus 1-%d karakter", maxMessageLength),
 		}}
 	}
+	if containsContact(body) {
+		return Message{}, &ValidationError{Fields: map[string]string{
+			"body": "Jangan kirim nomor WA, akun media sosial, atau email di chat. Atur COD lewat chat ini saja.",
+		}}
+	}
 	var ciphertext, nonce []byte
 	var version int
 	if s.cipher != nil {
@@ -404,7 +430,19 @@ func (s *Service) SendMessage(ctx context.Context, userID, rentalID, body string
 			return Message{}, err
 		}
 	}
-	return s.store.SaveMessage(ctx, rental.ID, userID, ciphertext, nonce, version, utf8.RuneCountInString(body), messageHash(body))
+	msg, err := s.store.SaveMessage(ctx, rental.ID, userID, ciphertext, nonce, version, utf8.RuneCountInString(body), messageHash(body))
+	if err != nil {
+		return Message{}, err
+	}
+	// Disimpan terenkripsi; respons dan siaran WebSocket memakai teks asli.
+	msg.Body = body
+	other, sender := rental.Owner, rental.Renter
+	if rental.MyRole == "owner" {
+		other, sender = rental.Renter, rental.Owner
+	}
+	s.notify(ctx, other.ID, "chat_message", "Pesan baru",
+		fmt.Sprintf("%s mengirim pesan tentang %s.", sender.Name, rental.Listing.Title), rental.ID)
+	return msg, nil
 }
 
 func (s *Service) AgreementAccess(ctx context.Context, userID, rentalID string) error {
@@ -434,25 +472,72 @@ func (s *Service) AgreementFile(ctx context.Context, userID, rentalID string) (D
 	if s.files == nil {
 		return Document{}, nil, fmt.Errorf("penyimpanan dokumen belum dikonfigurasi")
 	}
-	ownerNIM, _ := s.store.ParticipantNIM(ctx, rentalItem.Owner.ID)
-	renterNIM, _ := s.store.ParticipantNIM(ctx, rentalItem.Renter.ID)
-	pdf, err := BuildAgreementPDF(rentalItem, ownerNIM, renterNIM, s.store.DefaultLocation(ctx))
+	if rentalItem.Status != StatusApproved && rentalItem.Status != StatusCompleted {
+		return Document{}, nil, ErrAgreementMissing
+	}
+	return s.createAgreement(ctx, rentalItem)
+}
+
+// ConfirmAgreement adalah persetujuan pihak kedua; serah terima baru bisa dilakukan setelahnya.
+func (s *Service) ConfirmAgreement(ctx context.Context, userID, rentalID string) (Rental, error) {
+	rental, err := s.loadForParticipant(ctx, userID, rentalID)
 	if err != nil {
-		return Document{}, nil, err
+		return Rental{}, err
 	}
-	key, err := newDocumentKey(rentalID, ".pdf")
+	if rental.MyRole != "renter" {
+		return Rental{}, ErrForbidden
+	}
+	if err := s.store.ConfirmAgreement(ctx, rental.ID); err != nil {
+		return Rental{}, err
+	}
+	s.addEvent(ctx, rental.ID, nil, StatusApproved, userID, ptr("Perjanjian dikonfirmasi penyewa"))
+	s.notify(ctx, rental.Owner.ID, "agreement_confirmed", "Perjanjian dikonfirmasi",
+		fmt.Sprintf("%s menyetujui perjanjian sewa %s. Kalian bisa lanjut serah terima.", rental.Renter.Name, rental.Listing.Title), rental.ID)
+	if s.files != nil {
+		if fresh, err := s.store.Get(ctx, rental.ID); err == nil {
+			if _, _, err := s.createAgreement(ctx, fresh); err != nil {
+				slog.Warn("gagal memperbarui perjanjian", "rental", rental.ID, "error", err)
+			}
+		}
+	}
+	return s.reload(ctx, userID, rental.ID)
+}
+
+// UploadSignedAgreement menyimpan surat perjanjian yang sudah ditandatangani.
+func (s *Service) UploadSignedAgreement(ctx context.Context, userID, rentalID string, data []byte, mimeType string) (Document, error) {
+	rental, err := s.loadForParticipant(ctx, userID, rentalID)
 	if err != nil {
-		return Document{}, nil, err
+		return Document{}, err
 	}
-	if err := s.files.Save(ctx, key, pdf); err != nil {
-		return Document{}, nil, err
+	if rental.Status != StatusApproved && rental.Status != StatusCompleted {
+		return Document{}, ErrInvalidTransition
 	}
-	doc, err := s.store.SaveDocument(ctx, rentalID, "agreement", key, "application/pdf",
-		int64(len(pdf)), checksumHex(pdf), "", "participants", map[string]any{})
+	ext, ok := map[string]string{"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png"}[mimeType]
+	if !ok {
+		return Document{}, &ValidationError{Fields: map[string]string{"file": "Berkas harus PDF, JPG, atau PNG"}}
+	}
+	if s.files == nil {
+		return Document{}, fmt.Errorf("penyimpanan dokumen belum dikonfigurasi")
+	}
+	key, err := newDocumentKey(rental.ID, ext)
 	if err != nil {
-		return Document{}, nil, err
+		return Document{}, err
 	}
-	return doc, pdf, nil
+	if err := s.files.Save(ctx, key, data); err != nil {
+		return Document{}, err
+	}
+	doc, err := s.store.SaveDocument(ctx, rental.ID, "signed_agreement", key, mimeType,
+		int64(len(data)), checksumHex(data), userID, "participants", map[string]any{})
+	if err != nil {
+		return Document{}, err
+	}
+	other := rental.Owner
+	if rental.MyRole == "owner" {
+		other = rental.Renter
+	}
+	s.notify(ctx, other.ID, "agreement_signed", "Surat bertanda tangan diunggah",
+		fmt.Sprintf("%s mengunggah surat perjanjian bertanda tangan untuk %s.", displayName(rental, rental.MyRole), rental.Listing.Title), rental.ID)
+	return s.decorateDocument(doc), nil
 }
 
 func (s *Service) loadForParticipant(ctx context.Context, userID, id string) (Rental, error) {
@@ -585,29 +670,44 @@ func (s *Service) prepareAgreement(ctx context.Context, rental Rental) error {
 	if err := s.store.CODAgreed(ctx, rental.ID); err != nil {
 		return err
 	}
-	ownerNIM, err := s.store.ParticipantNIM(ctx, rental.Owner.ID)
+	_, _, err := s.createAgreement(ctx, rental)
+	return err
+}
+
+func (s *Service) createAgreement(ctx context.Context, r Rental) (Document, []byte, error) {
+	ownerNIM, err := s.store.ParticipantNIM(ctx, r.Owner.ID)
 	if err != nil {
-		return err
+		return Document{}, nil, err
 	}
-	renterNIM, err := s.store.ParticipantNIM(ctx, rental.Renter.ID)
+	renterNIM, err := s.store.ParticipantNIM(ctx, r.Renter.ID)
 	if err != nil {
-		return err
+		return Document{}, nil, err
 	}
-	location := s.store.DefaultLocation(ctx)
-	pdf, err := BuildAgreementPDF(rental, ownerNIM, renterNIM, location)
+	pdf, err := BuildAgreementPDF(r, ownerNIM, renterNIM, r.Listing.Location)
 	if err != nil {
-		return err
+		return Document{}, nil, err
 	}
-	key, err := newDocumentKey(rental.ID, ".pdf")
+	key, err := newDocumentKey(r.ID, ".pdf")
 	if err != nil {
-		return err
+		return Document{}, nil, err
 	}
 	if err := s.files.Save(ctx, key, pdf); err != nil {
-		return err
+		return Document{}, nil, err
 	}
-	_, err = s.store.SaveDocument(ctx, rental.ID, "agreement", key, "application/pdf",
-		int64(len(pdf)), checksumHex(pdf), "", "participants", map[string]any{"location": location})
-	return err
+	doc, err := s.store.SaveDocument(ctx, r.ID, "agreement", key, "application/pdf",
+		int64(len(pdf)), checksumHex(pdf), "", "participants", map[string]any{"location": r.Listing.Location})
+	if err != nil {
+		return Document{}, nil, err
+	}
+	return doc, pdf, nil
+}
+
+func submitMessage(r Rental) string {
+	text := fmt.Sprintf("%s mengajukan sewa %s.", r.Renter.Name, r.Listing.Title)
+	if r.OfferedPricePerDay != nil {
+		text += " Menawar " + money(*r.OfferedPricePerDay) + " per hari."
+	}
+	return text
 }
 
 func (s *Service) AdminMessageMetadata(ctx context.Context, rentalID string, limit, offset int) ([]AdminMessage, int, error) {
@@ -662,7 +762,7 @@ func (s *Service) AdminExportTranscript(ctx context.Context, adminID, rentalID, 
 	if s.files != nil {
 		key, err := newDocumentKey(rentalID, ".pdf")
 		if err == nil {
-			data := []byte(latin1(out.String()))
+			data := BuildTranscriptPDF(out.String())
 			if err := s.files.Save(ctx, key, data); err == nil {
 				_, _ = s.store.SaveDocument(ctx, rentalID, "other", key, "application/pdf",
 					int64(len(data)), checksumHex(data), adminID, "admin", map[string]any{"reason": reason})
@@ -689,8 +789,15 @@ func (s *Service) Handover(ctx context.Context, userID, rentalID, note string, p
 	if rentalItem.Status != StatusApproved {
 		return Document{}, ErrInvalidTransition
 	}
+	if rentalItem.RenterConfirmedAt == nil {
+		return Document{}, ErrAgreementUnconfirmed
+	}
 	if mimeType != "image/jpeg" && mimeType != "image/png" {
 		return Document{}, &ValidationError{Fields: map[string]string{"file": "Bukti harus JPG atau PNG"}}
+	}
+	// Rental lama bisa disetujui tanpa baris COD.
+	if err := s.store.EnsureCOD(ctx, rentalID); err != nil {
+		return Document{}, err
 	}
 	doc, err := s.store.CODHandover(ctx, rentalID, userID, note, proof, mimeType)
 	if err != nil {
@@ -714,6 +821,8 @@ func (s *Service) ConfirmHandover(ctx context.Context, userID, rentalID string) 
 		return CODState{}, err
 	}
 	s.addEvent(ctx, rentalID, nil, StatusApproved, userID, ptr("Serah terima dikonfirmasi penyewa"))
+	s.notify(ctx, rentalItem.Owner.ID, "cod_handover_confirmed", "Serah terima dikonfirmasi",
+		fmt.Sprintf("%s sudah menerima %s.", rentalItem.Renter.Name, rentalItem.Listing.Title), rentalID)
 	return s.store.GetCOD(ctx, rentalID)
 }
 
@@ -739,13 +848,16 @@ func (s *Service) Return(ctx context.Context, userID, rentalID, note string, pro
 }
 
 func (s *Service) ConfirmReturn(ctx context.Context, userID, rentalID string) (CODState, error) {
-	if _, err := s.loadForOwner(ctx, userID, rentalID); err != nil {
+	rentalItem, err := s.loadForOwner(ctx, userID, rentalID)
+	if err != nil {
 		return CODState{}, err
 	}
 	if err := s.store.CODReturnConfirm(ctx, rentalID, userID); err != nil {
 		return CODState{}, err
 	}
 	s.addEvent(ctx, rentalID, nil, StatusApproved, userID, ptr("Pengembalian dikonfirmasi penyedia"))
+	s.notify(ctx, rentalItem.Renter.ID, "cod_return_confirmed", "Pengembalian dikonfirmasi",
+		fmt.Sprintf("%s sudah menerima kembali %s.", rentalItem.Owner.Name, rentalItem.Listing.Title), rentalID)
 	return s.store.GetCOD(ctx, rentalID)
 }
 
@@ -757,66 +869,116 @@ func (s *Service) Settle(ctx context.Context, userID, rentalID string, in CODSet
 	if rentalItem.Status != StatusApproved && rentalItem.Status != StatusCompleted {
 		return Document{}, ErrInvalidTransition
 	}
-	if in.AmountPaid < 0 {
-		return Document{}, &ValidationError{Fields: map[string]string{"amount_paid": "Jumlah tidak boleh negatif"}}
+	if in.AmountPaid <= 0 || in.AmountPaid > maxAmountPaid {
+		return Document{}, &ValidationError{Fields: map[string]string{"amount_paid": "Masukkan jumlah yang dibayar, lebih dari Rp0"}}
 	}
 	in.PaymentMethod = strings.ToLower(strings.TrimSpace(in.PaymentMethod))
-	if in.PaymentMethod != "cash" && in.PaymentMethod != "transfer" {
-		return Document{}, &ValidationError{Fields: map[string]string{"payment_method": "Metode harus cash atau transfer"}}
+	if in.PaymentMethod != "cash" {
+		return Document{}, &ValidationError{Fields: map[string]string{"payment_method": "Pembayaran hanya tunai saat COD"}}
 	}
+	in.Notes = strings.TrimSpace(in.Notes)
 	cod, err := s.store.GetCOD(ctx, rentalID)
 	if err != nil {
 		return Document{}, err
 	}
-	rentalItem, err = s.store.Get(ctx, rentalID)
-	if err != nil {
-		return Document{}, err
-	}
-	ownerNIM, _ := s.store.ParticipantNIM(ctx, rentalItem.Owner.ID)
-	renterNIM, _ := s.store.ParticipantNIM(ctx, rentalItem.Renter.ID)
-	if err := s.store.CODSettle(ctx, rentalID, in); err != nil {
-		return Document{}, err
+	if cod.SettledAt != nil || (s.requireReturn && cod.ReturnConfirmedAt == nil) {
+		return Document{}, ErrInvalidCODState
 	}
 	settledAt := time.Now().In(jakarta)
+	cod.AmountDue = &rentalItem.TotalPrice
 	cod.AmountPaid = &in.AmountPaid
 	cod.PaymentMethod = &in.PaymentMethod
 	cod.Notes = ptr(in.Notes)
 	cod.SettledAt = &settledAt
-	if s.files == nil {
-		return Document{}, fmt.Errorf("penyimpanan dokumen belum dikonfigurasi")
-	}
-
-	key, err := newDocumentKey(rentalID, ".pdf")
+	receipt, err := s.buildReceipt(ctx, rentalItem, cod, userID)
 	if err != nil {
 		return Document{}, err
 	}
-	pdf, err := BuildReceiptPDF(rentalItem, CODSummary{
-		RentalID:  rentalID,
-		CODState:  cod,
-		Location:  s.store.DefaultLocation(ctx),
-		OwnerNIM:  ownerNIM,
-		RenterNIM: renterNIM,
-	})
-	if err != nil {
-		return Document{}, err
-	}
-	if err := s.files.Save(ctx, key, pdf); err != nil {
-		return Document{}, err
-	}
-	doc, err := s.store.SaveDocument(ctx, rentalID, "cod_receipt", key, "application/pdf",
-		int64(len(pdf)), checksumHex(pdf), userID, "participants", map[string]any{"amount_paid": in.AmountPaid})
+	doc, err := s.store.CODSettle(ctx, rentalID, in, s.requireReturn, receipt)
 	if err != nil {
 		return Document{}, err
 	}
 	s.addEvent(ctx, rentalID, nil, StatusApproved, userID, ptr("Pembayaran dicatat"))
+	s.notify(ctx, rentalItem.Renter.ID, "cod_settled", "Pembayaran dicatat",
+		fmt.Sprintf("Pembayaran %s untuk %s sudah dicatat. Kuitansi ada di halaman sewa.", money(in.AmountPaid), rentalItem.Listing.Title), rentalID)
 	return s.decorateDocument(doc), nil
 }
 
-func (s *Service) Documents(ctx context.Context, userID, rentalID string) ([]Document, error) {
-	if _, err := s.loadForParticipant(ctx, userID, rentalID); err != nil {
+func (s *Service) buildReceipt(ctx context.Context, r Rental, cod CODState, actorID string) (DocumentDraft, error) {
+	if s.files == nil {
+		return DocumentDraft{}, fmt.Errorf("penyimpanan dokumen belum dikonfigurasi")
+	}
+	pdf, err := BuildReceiptPDF(r, CODSummary{RentalID: r.ID, CODState: cod, Location: r.Listing.Location})
+	if err != nil {
+		return DocumentDraft{}, err
+	}
+	key, err := newDocumentKey(r.ID, ".pdf")
+	if err != nil {
+		return DocumentDraft{}, err
+	}
+	if err := s.files.Save(ctx, key, pdf); err != nil {
+		return DocumentDraft{}, err
+	}
+	paid := 0
+	if cod.AmountPaid != nil {
+		paid = *cod.AmountPaid
+	}
+	return DocumentDraft{
+		Type: "cod_receipt", Key: key, MimeType: "application/pdf", Size: int64(len(pdf)), Checksum: checksumHex(pdf),
+		UploadedBy: actorID, Visibility: "participants", Metadata: map[string]any{"amount_paid": paid},
+	}, nil
+}
+
+// backfillDocuments membuat surat dan kuitansi yang dulu gagal tersimpan.
+func (s *Service) backfillDocuments(ctx context.Context, r Rental, list []Document) bool {
+	if s.files == nil || (r.Status != StatusApproved && r.Status != StatusCompleted) {
+		return false
+	}
+	have := map[string]bool{}
+	for _, d := range list {
+		have[d.Type] = true
+	}
+	created := false
+	if !have["agreement"] {
+		if _, _, err := s.createAgreement(ctx, r); err != nil {
+			slog.Warn("gagal membuat ulang perjanjian", "rental", r.ID, "error", err)
+		} else {
+			created = true
+		}
+	}
+	if !have["cod_receipt"] {
+		if cod, err := s.store.GetCOD(ctx, r.ID); err == nil && cod.SettledAt != nil {
+			draft, err := s.buildReceipt(ctx, r, cod, "")
+			if err == nil {
+				_, err = s.store.SaveDocument(ctx, r.ID, draft.Type, draft.Key, draft.MimeType, draft.Size, draft.Checksum, "", draft.Visibility, draft.Metadata)
+			}
+			if err != nil {
+				slog.Warn("gagal membuat ulang kuitansi", "rental", r.ID, "error", err)
+			} else {
+				created = true
+			}
+		}
+	}
+	return created
+}
+
+func (s *Service) documentsFor(ctx context.Context, r Rental) ([]Document, error) {
+	list, err := s.store.Documents(ctx, r.ID)
+	if err != nil {
 		return nil, err
 	}
-	list, err := s.store.Documents(ctx, rentalID)
+	if s.backfillDocuments(ctx, r, list) {
+		return s.store.Documents(ctx, r.ID)
+	}
+	return list, nil
+}
+
+func (s *Service) Documents(ctx context.Context, userID, rentalID string) ([]Document, error) {
+	rentalItem, err := s.loadForParticipant(ctx, userID, rentalID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.documentsFor(ctx, rentalItem)
 	if err != nil {
 		return nil, err
 	}
@@ -827,10 +989,11 @@ func (s *Service) Documents(ctx context.Context, userID, rentalID string) ([]Doc
 }
 
 func (s *Service) AdminDocuments(ctx context.Context, rentalID string) ([]Document, error) {
-	if _, err := s.store.Get(ctx, rentalID); err != nil {
+	rentalItem, err := s.store.Get(ctx, rentalID)
+	if err != nil {
 		return nil, err
 	}
-	list, err := s.store.Documents(ctx, rentalID)
+	list, err := s.documentsFor(ctx, rentalItem)
 	if err != nil {
 		return nil, err
 	}
