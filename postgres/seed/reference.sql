@@ -18,10 +18,9 @@ ON CONFLICT (code) DO UPDATE
 -- Kategori barang
 -- ---------------------------------------------------------------------------
 INSERT INTO categories (slug, name) VALUES
-    ('elektronik',  'Elektronik'),
+    ('buku-referensi', 'Buku dan Referensi'),
     ('alat-tulis',  'Alat Tulis'),
     ('olahraga',    'Olahraga'),
-    ('fotografi',   'Fotografi'),
     ('perkakas',    'Perkakas'),
     ('lainnya',     'Lainnya')
 ON CONFLICT (slug) DO NOTHING;

@@ -114,7 +114,7 @@ export default function Dashboard() {
         }
       />
 
-      {!ktmLoading && !ktmVerified ? (
+      {user?.role === 'mahasiswa' && !ktmLoading && !ktmVerified ? (
         <div className="notice-strip mb-4">
           <Icon name="verified_user" />
           <span>

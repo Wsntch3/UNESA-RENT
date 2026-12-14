@@ -3,6 +3,9 @@ import { Link } from '../router'
 import { reportApi } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { formatDateTime, timeAgo } from '../lib/format'
+import { saveBlobUrl } from '../lib/http'
+import { REPORT_TYPES, reportTypeLabel } from '../lib/reports'
+import { AttachmentList } from '../components/Attachments'
 import { AdminShell } from '../components/AdminShell'
 import {
   Alert,
@@ -25,16 +28,28 @@ const STATUS_FILTERS = [
   { value: 'rejected', label: 'Ditolak' },
 ]
 
-const TYPE_FILTERS = [
-  { value: '', label: 'Semua jenis' },
-  { value: 'technical', label: 'Teknis' },
-  { value: 'safety', label: 'Keamanan' },
-  { value: 'fraud', label: 'Penipuan' },
-  { value: 'harassment', label: 'Pelecehan' },
-  { value: 'other', label: 'Lainnya' },
-]
+const TYPE_FILTERS = [{ value: '', label: 'Semua jenis' }, ...REPORT_TYPES]
 
-const TYPE_LABELS = Object.fromEntries(TYPE_FILTERS.map((item) => [item.value, item.label]))
+const DECISIONS = {
+  resolve: {
+    title: 'Selesaikan laporan',
+    action: 'Selesaikan',
+    button: 'btn-primary',
+    done: 'Laporan diselesaikan. Pelapor menerima notifikasi.',
+  },
+  reject: {
+    title: 'Tolak laporan',
+    action: 'Tolak',
+    button: 'btn-danger',
+    done: 'Laporan ditolak. Pelapor menerima notifikasi.',
+  },
+  forward: {
+    title: 'Teruskan ke Fakultas',
+    action: 'Teruskan',
+    button: 'btn-primary',
+    done: 'Laporan ditandai diteruskan. Unduh rekap PDF untuk diserahkan ke Fakultas.',
+  },
+}
 
 const STATUS_META = {
   open: { label: 'Terbuka', tone: 'warning' },
@@ -58,6 +73,8 @@ export default function AdminReports() {
   const [busy, setBusy] = useState(false)
   const [modalError, setModalError] = useState(null)
   const [feedback, setFeedback] = useState(null)
+  const [recapBusy, setRecapBusy] = useState(false)
+  const [recapError, setRecapError] = useState(null)
 
   const statsQuery = useApi(async () => {
     const [open, inReview, resolved] = await Promise.all([
@@ -98,6 +115,19 @@ export default function AdminReports() {
     setNote('')
     setModalError(null)
     setFeedback(null)
+    setRecapError(null)
+  }
+
+  const downloadRecap = async () => {
+    setRecapBusy(true)
+    setRecapError(null)
+    try {
+      saveBlobUrl(await reportApi.recapBlobUrl(selected.id), `rekap-laporan-${selected.id.slice(0, 8)}.pdf`)
+    } catch (err) {
+      setRecapError(err)
+    } finally {
+      setRecapBusy(false)
+    }
   }
 
   const closeDetail = () => {
@@ -120,12 +150,7 @@ export default function AdminReports() {
     try {
       await reportApi[decision](selected.id, note.trim())
       closeDetail()
-      setFeedback({
-        tone: 'success',
-        message: decision === 'resolve'
-          ? 'Laporan diselesaikan. Pelapor menerima notifikasi.'
-          : 'Laporan ditolak. Pelapor menerima notifikasi.',
-      })
+      setFeedback({ tone: 'success', message: DECISIONS[decision].done })
       await Promise.all([reload(), statsQuery.reload()])
     } catch (err) {
       setModalError(err)
@@ -216,9 +241,12 @@ export default function AdminReports() {
                         <div className="strong">{item.subject}</div>
                         <div className="tiny muted truncate" style={{ maxWidth: 320 }}>{item.body}</div>
                       </td>
-                      <td><span className="badge badge-muted">{TYPE_LABELS[item.type] || item.type}</span></td>
+                      <td><span className="badge badge-muted">{reportTypeLabel(item.type)}</span></td>
                       <td>{item.reporter_name}</td>
-                      <td><span className={`badge badge-${meta.tone}`}>{meta.label}</span></td>
+                      <td>
+                        <span className={`badge badge-${meta.tone}`}>{meta.label}</span>
+                        {item.forwarded_at ? <div className="tiny muted mt-1">Diteruskan</div> : null}
+                      </td>
                       <td className="tiny muted">{timeAgo(item.created_at)}</td>
                       <td>
                         <button type="button" className="btn btn-outline btn-sm" onClick={() => openDetail(item)}>
@@ -287,7 +315,7 @@ export default function AdminReports() {
                   </div>
                 </div>
                 <div className="row-wrap">
-                  <span className="badge badge-muted">{TYPE_LABELS[report.type] || report.type}</span>
+                  <span className="badge badge-muted">{reportTypeLabel(report.type)}</span>
                   <span className={`badge badge-${statusMeta(report.status).tone}`}>
                     {statusMeta(report.status).label}
                   </span>
@@ -298,6 +326,43 @@ export default function AdminReports() {
                 <span className="eyebrow">Isi laporan</span>
                 <p className="body-text mt-2" style={{ whiteSpace: 'pre-wrap' }}>{report.body}</p>
               </div>
+
+              <div>
+                <div className="strong">Bukti terlampir</div>
+                {report.attachments?.length ? (
+                  <AttachmentList
+                    items={report.attachments}
+                    load={(attachmentID) => reportApi.adminAttachmentBlobUrl(report.id, attachmentID)}
+                  />
+                ) : (
+                  <p className="hint mt-1">Pelapor tidak melampirkan bukti.</p>
+                )}
+              </div>
+
+              <div className="row-wrap">
+                <button type="button" className="btn btn-outline btn-sm" disabled={recapBusy} onClick={downloadRecap}>
+                  {recapBusy ? <span className="spinner" /> : <Icon name="picture_as_pdf" />}
+                  Unduh rekap PDF
+                </button>
+                {report.forwarded_at ? (
+                  <span className="badge badge-primary">
+                    <Icon name="forward_to_inbox" size={13} /> Diteruskan ke Fakultas {formatDateTime(report.forwarded_at)}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      setDecision('forward')
+                      setNote('')
+                      setModalError(null)
+                    }}
+                  >
+                    <Icon name="forward_to_inbox" /> Teruskan ke Fakultas
+                  </button>
+                )}
+              </div>
+              {recapError ? <ErrorBox error={recapError} title="Rekap gagal diunduh" /> : null}
 
               <div className="grid cols-2">
                 <div className="spec">
@@ -360,7 +425,7 @@ export default function AdminReports() {
 
           {decision ? (
             <Modal
-              title={decision === 'resolve' ? 'Selesaikan laporan' : 'Tolak laporan'}
+              title={DECISIONS[decision].title}
               subtitle={selected.subject}
               onClose={() => setDecision(null)}
               footer={
@@ -369,11 +434,11 @@ export default function AdminReports() {
                   <button
                     type="submit"
                     form="report-decision-form"
-                    className={`btn ${decision === 'resolve' ? 'btn-primary' : 'btn-danger'}`}
+                    className={`btn ${DECISIONS[decision].button}`}
                     disabled={busy}
                   >
                     {busy ? <span className="spinner" /> : <Icon name="gavel" />}
-                    {decision === 'resolve' ? 'Selesaikan' : 'Tolak'}
+                    {DECISIONS[decision].action}
                   </button>
                 </>
               }

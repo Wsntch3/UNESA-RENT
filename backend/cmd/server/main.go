@@ -125,10 +125,12 @@ func main() {
 	}
 
 	var adminStore *admin.PostgresStore
+	var adminSvc *admin.Service
 	var adminHandler *httpapi.AdminHandler
 	if pool != nil {
 		adminStore = admin.NewPostgresStore(pool)
-		adminHandler = httpapi.NewAdminHandler(admin.NewService(adminStore), cfg.TrustedProxy)
+		adminSvc = admin.NewService(adminStore)
+		adminHandler = httpapi.NewAdminHandler(adminSvc, cfg.TrustedProxy)
 	}
 
 	var rentalHandler *httpapi.RentalHandler
@@ -145,6 +147,7 @@ func main() {
 			files = local
 			slog.Info("penyimpanan dokumen rental", "dir", cfg.RentalDocumentsDir)
 		}
+		adminSvc.WithFiles(files)
 		cipher, err := chatcrypto.New(cfg.ChatEncKeys, cfg.ChatEncActiveVersion)
 		if err != nil {
 			slog.Error("gagal menyiapkan enkripsi chat", "error", err)

@@ -8,10 +8,10 @@ import (
 type Store interface {
 	IsVerified(ctx context.Context, userID string) (bool, error)
 	ParticipantNIM(ctx context.Context, userID string) (string, error)
-	DefaultLocation(ctx context.Context) string
-	ListingInfo(ctx context.Context, listingID string) (ownerID string, active bool, err error)
+	ListingInfo(ctx context.Context, listingID string) (ListingInfo, error)
 
-	Create(ctx context.Context, listingID, renterID string, start, end time.Time) (Rental, error)
+	Create(ctx context.Context, listingID, renterID string, start, end time.Time, offer *int) (Rental, error)
+	ConfirmAgreement(ctx context.Context, rentalID string) error
 	Get(ctx context.Context, id string) (Rental, error)
 	ListMine(ctx context.Context, userID, role, status, from, to, query string, limit, offset int) ([]Rental, int, error)
 	AdminList(ctx context.Context, filter RentalFilter) ([]Rental, int, error)
@@ -42,7 +42,8 @@ type Store interface {
 	CODHandoverConfirm(ctx context.Context, rentalID, actorID string) error
 	CODReturn(ctx context.Context, rentalID, actorID, note string, proof []byte, mimeType string) (Document, error)
 	CODReturnConfirm(ctx context.Context, rentalID, actorID string) error
-	CODSettle(ctx context.Context, rentalID string, in CODSettleInput) error
+	// CODSettle mencatat pembayaran dan kuitansinya dalam satu transaksi.
+	CODSettle(ctx context.Context, rentalID string, in CODSettleInput, requireReturn bool, receipt DocumentDraft) (Document, error)
 
 	SaveDocument(ctx context.Context, rentalID, docType, key, mimeType string, size int64, checksum, uploadedBy, visibility string, metadata map[string]any) (Document, error)
 	Documents(ctx context.Context, rentalID string) ([]Document, error)

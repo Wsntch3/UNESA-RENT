@@ -32,6 +32,9 @@ const listingColumns = `
 	l.description,
 	l.price_per_day,
 	l.condition_percent,
+	l.estimated_value,
+	l.max_rental_days,
+	l.rental_terms,
 	l.is_active,
 	l.takedown_reason,
 	l.takedown_at,
@@ -61,7 +64,17 @@ const publicWhere = `
 	AND ($2 = '' OR c.slug = $2)
 	AND ($3 = '' OR l.campus_location_id = NULLIF($3, '')::uuid)
 	AND ($4 <= 0 OR l.price_per_day >= $4)
-	AND ($5 <= 0 OR l.price_per_day <= $5)`
+	AND ($5 <= 0 OR l.price_per_day <= $5)
+	AND EXISTS (SELECT 1 FROM listing_photos ph WHERE ph.listing_id = l.id)
+	AND ($6 = '' OR (
+		l.max_rental_days >= $8
+		AND NOT EXISTS (
+			SELECT 1 FROM rentals r WHERE r.listing_id = l.id AND r.status = 'approved'
+			   AND daterange(r.start_date, r.end_date, '[]') && daterange(NULLIF($6, '')::date, NULLIF($7, '')::date, '[]'))
+		AND NOT EXISTS (
+			SELECT 1 FROM listing_blocks b WHERE b.listing_id = l.id
+			   AND b.period && daterange(NULLIF($6, '')::date, NULLIF($7, '')::date, '[]'))
+	))`
 
 func (s *PostgresStore) ListCategories(ctx context.Context) ([]Category, error) {
 	rows, err := s.pool.Query(ctx,
@@ -113,11 +126,13 @@ func (s *PostgresStore) IsVerifiedOwner(ctx context.Context, userID string) (boo
 func (s *PostgresStore) Create(ctx context.Context, ownerID string, in ListingInput) (Listing, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO listings (owner_id, category_id, campus_location_id, title, description, price_per_day, condition_percent)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
+		INSERT INTO listings (owner_id, category_id, campus_location_id, title, description, price_per_day, condition_percent,
+		                      estimated_value, max_rental_days, rental_terms)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id::text`,
 		strings.TrimSpace(ownerID), in.CategoryID, in.CampusLocationID,
 		in.Title, in.Description, in.PricePerDay, in.ConditionPercent,
+		in.EstimatedValue, in.MaxRentalDays, in.RentalTerms,
 	).Scan(&id)
 	if err != nil {
 		return Listing{}, mapPostgresError(err)
@@ -133,10 +148,14 @@ func (s *PostgresStore) Update(ctx context.Context, id string, in ListingInput) 
 		       title = $4,
 		       description = $5,
 		       price_per_day = $6,
-		       condition_percent = $7
+		       condition_percent = $7,
+		       estimated_value = $8,
+		       max_rental_days = $9,
+		       rental_terms = $10
 		 WHERE id = $1::uuid`,
 		strings.TrimSpace(id), in.CategoryID, in.CampusLocationID,
 		in.Title, in.Description, in.PricePerDay, in.ConditionPercent,
+		in.EstimatedValue, in.MaxRentalDays, in.RentalTerms,
 	)
 	if err != nil {
 		return Listing{}, mapPostgresError(err)
@@ -181,6 +200,7 @@ func (s *PostgresStore) Search(ctx context.Context, f Filter) ([]Listing, int, e
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) `+listingFrom+` WHERE `+publicWhere,
 		f.Query, f.CategorySlug, f.LocationID, f.MinPrice, f.MaxPrice,
+		f.AvailableFrom, f.AvailableTo, f.AvailableDays,
 	).Scan(&total); err != nil {
 		return nil, 0, mapPostgresError(err)
 	}
@@ -188,8 +208,9 @@ func (s *PostgresStore) Search(ctx context.Context, f Filter) ([]Listing, int, e
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+listingColumns+listingFrom+` WHERE `+publicWhere+`
 		 ORDER BY `+orderClause(f.Sort)+`
-		 LIMIT $6 OFFSET $7`,
-		f.Query, f.CategorySlug, f.LocationID, f.MinPrice, f.MaxPrice, f.Limit, f.Offset,
+		 LIMIT $9 OFFSET $10`,
+		f.Query, f.CategorySlug, f.LocationID, f.MinPrice, f.MaxPrice,
+		f.AvailableFrom, f.AvailableTo, f.AvailableDays, f.Limit, f.Offset,
 	)
 	if err != nil {
 		return nil, 0, mapPostgresError(err)
@@ -443,6 +464,14 @@ func (s *PostgresStore) LogAction(ctx context.Context, actorID, action, targetID
 	return err
 }
 
+func (s *PostgresStore) Notify(ctx context.Context, userID, kind, title, body, listingID string) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO notifications (user_id, type, title, body, data)
+		VALUES ($1::uuid, $2, $3, $4, jsonb_build_object('listing_id', $5::text))`,
+		userID, kind, title, body, listingID)
+	return err
+}
+
 func collectListings(rows pgx.Rows) ([]Listing, error) {
 	list := make([]Listing, 0)
 	for rows.Next() {
@@ -475,6 +504,9 @@ func scanListing(row pgx.Row) (Listing, error) {
 		&listing.Description,
 		&listing.PricePerDay,
 		&listing.ConditionPercent,
+		&listing.EstimatedValue,
+		&listing.MaxRentalDays,
+		&listing.RentalTerms,
 		&listing.IsActive,
 		&listing.TakedownReason,
 		&listing.TakedownAt,

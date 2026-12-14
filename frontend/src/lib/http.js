@@ -12,6 +12,12 @@ export class ApiError extends Error {
   }
 }
 
+// The API returns relative file paths; on a split deploy they must point at the backend host.
+export function assetUrl(path) {
+  if (!path || /^(https?:|blob:|data:)/i.test(path)) return path || null
+  return `${BASE_URL}${path}`
+}
+
 function networkError() {
   return new ApiError(
     'Tidak dapat terhubung ke server. Cek koneksi atau apakah backend sudah berjalan.',

@@ -3,7 +3,7 @@ import { Link, useLocation } from '../router'
 import { useAuth } from '../auth/useAuth'
 import { rentalApi } from '../lib/api'
 import { useApi } from '../lib/useApi'
-import { saveBlobUrl, wsUrl } from '../lib/http'
+import { assetUrl, saveBlobUrl, wsUrl } from '../lib/http'
 import {
   dateRange,
   fileSize,
@@ -233,11 +233,14 @@ const DOCUMENT_LABELS = {
   handover_proof: 'Bukti Serah Terima',
   return_proof: 'Bukti Pengembalian',
   cod_receipt: 'Kuitansi COD',
+  signed_agreement: 'Perjanjian Bertanda Tangan',
   other: 'Dokumen Tambahan',
 }
 
-function documentFilename(type) {
+function documentFilename(type, mimeType = '') {
+  const ext = { 'image/png': 'png', 'image/jpeg': 'jpg' }[mimeType] || 'pdf'
   switch (type) {
+    case 'signed_agreement': return `perjanjian-bertanda-tangan.${ext}`
     case 'agreement': return 'surat-perjanjian-sewa.pdf'
     case 'cod_receipt': return 'kuitansi-cod.pdf'
     case 'handover_proof': return 'bukti-serah-terima.jpg'
@@ -301,7 +304,6 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
   const [returnNote, setReturnNote] = useState('')
   const [settleOpen, setSettleOpen] = useState(false)
   const [amountPaid, setAmountPaid] = useState(String(rental?.total_price ?? 0))
-  const [paymentMethod, setPaymentMethod] = useState('cash')
   const [settleNotes, setSettleNotes] = useState('')
   const [settleError, setSettleError] = useState(null)
 
@@ -309,9 +311,29 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
   const isRenter = rental?.my_role === 'renter'
   const isActive = rental?.status === 'approved'
   const codComplete = Boolean(cod?.handover_confirmed_at && cod?.return_confirmed_at)
+  const agreed = Boolean(rental?.renter_confirmed_at)
+  const [signedBusy, setSignedBusy] = useState(false)
+
+  const uploadSigned = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      setActionError({ message: 'Surat harus PDF, JPG, atau PNG dengan ukuran maksimal 10 MB.' })
+      return
+    }
+    setSignedBusy(true)
+    await run(
+      'signed',
+      () => rentalApi.uploadSignedAgreement(rentalId, file),
+      'Surat bertanda tangan tersimpan di daftar dokumen.',
+    )
+    setSignedBusy(false)
+  }
 
   const steps = [
-    { label: 'Disetujui', at: cod?.agreed_at },
+    { label: 'Disetujui pemilik', at: cod?.agreed_at },
+    { label: 'Perjanjian dikonfirmasi penyewa', at: rental?.renter_confirmed_at },
     { label: 'Barang diserahkan', at: cod?.handover_at },
     { label: 'Dikonfirmasi penyewa', at: cod?.handover_confirmed_at },
     { label: 'Barang dikembalikan', at: cod?.return_at },
@@ -330,6 +352,8 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
       setFeedback({ tone: 'success', message })
     } catch (err) {
       setActionError(err)
+      await reload()
+      await onChanged()
     } finally {
       setBusy(null)
     }
@@ -372,8 +396,8 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
   const submitSettle = async (event) => {
     event.preventDefault()
     const amount = Number(amountPaid)
-    if (!Number.isFinite(amount) || amount < 0) {
-      setSettleError({ message: 'Jumlah pembayaran harus berupa angka.' })
+    if (!Number.isFinite(amount) || amount < 1 || amount > 100000000) {
+      setSettleError({ message: 'Jumlah dibayar harus lebih dari Rp0.' })
       return
     }
     setBusy('settle')
@@ -381,7 +405,7 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
     try {
       await rentalApi.settle(rentalId, {
         amount_paid: Math.round(amount),
-        payment_method: paymentMethod,
+        payment_method: 'cash',
         notes: settleNotes.trim(),
       })
       await reload()
@@ -400,7 +424,7 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
     setActionError(null)
     try {
       const url = await rentalApi.documentBlobUrl(rentalId, doc.id)
-      saveBlobUrl(url, documentFilename(doc.type))
+      saveBlobUrl(url, documentFilename(doc.type, doc.mime_type))
     } catch (err) {
       setActionError(err)
     } finally {
@@ -408,7 +432,12 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
     }
   }
 
-  const documents = data?.documents || []
+  // The agreement is re-issued once the renter confirms; only the newest copy matters to them.
+  const all = data?.documents || []
+  const latestAgreement = all
+    .filter((doc) => doc.type === 'agreement')
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
+  const documents = all.filter((doc) => doc.type !== 'agreement' || doc.id === latestAgreement?.id)
 
   return (
     <section className="card card-pad-lg">
@@ -452,7 +481,39 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
         <p className="hint mt-3">Progres COD tersedia setelah pengajuan disetujui.</p>
       )}
 
-      {isOwner && isActive && !cod?.handover_at ? (
+      {isActive && !agreed && !cod?.handover_at ? (
+        isRenter ? (
+          <div className="stack-sm mt-4">
+            <p className="hint">
+              Baca surat perjanjian lebih dulu (tombol unduh ada di ringkasan pembayaran). Serah
+              terima baru bisa dilakukan setelah kamu menyetujuinya.
+            </p>
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={Boolean(busy)}
+                onClick={() => run(
+                  'confirm-agreement',
+                  () => rentalApi.confirmAgreement(rentalId),
+                  'Perjanjian disetujui. Pemilik sudah diberi tahu.',
+                )}
+              >
+                {busy === 'confirm-agreement' ? <span className="spinner" /> : <Icon name="handshake" />}
+                Setujui Perjanjian
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4">
+            <Alert tone="info" icon="hourglass_top" title="Menunggu penyewa">
+              Penyewa belum menyetujui perjanjian. Bukti serah terima bisa diunggah setelah itu.
+            </Alert>
+          </div>
+        )
+      ) : null}
+
+      {isOwner && isActive && agreed && !cod?.handover_at ? (
         <div className="mt-4">
           <ProofForm
             title="Unggah bukti serah terima"
@@ -527,7 +588,6 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
             className="btn btn-outline btn-sm"
             onClick={() => {
               setAmountPaid(String(rental?.total_price ?? 0))
-              setPaymentMethod('cash')
               setSettleNotes('')
               setSettleError(null)
               setSettleOpen(true)
@@ -538,15 +598,24 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
         </div>
       ) : null}
 
-      {isOwner && !codComplete ? (
-        <Alert tone="warning" icon="hourglass_top" title="COD belum lengkap">
-          Selesaikan serah terima dan pengembalian barang sebelum menandai transaksi selesai.
-        </Alert>
-      ) : null}
-
       <hr className="divider" style={{ margin: '18px 0' }} />
 
-      <h3 className="card-title">Dokumen transaksi</h3>
+      <div className="between" style={{ flexWrap: 'wrap' }}>
+        <h3 className="card-title">Dokumen transaksi</h3>
+        {['approved', 'completed'].includes(rental?.status) ? (
+          <label className="btn btn-outline btn-sm file-btn">
+            {signedBusy ? <span className="spinner" /> : <Icon name="upload_file" />}
+            Unggah surat bertanda tangan
+            <input
+              type="file"
+              accept="application/pdf,image/jpeg,image/png"
+              className="visually-hidden"
+              disabled={signedBusy}
+              onChange={uploadSigned}
+            />
+          </label>
+        ) : null}
+      </div>
       {loading ? (
         <Loading label="Memuat dokumen…" />
       ) : error ? (
@@ -603,24 +672,14 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
                 id="cod-amount"
                 className="input"
                 type="number"
-                min="0"
+                min="1"
+                inputMode="numeric"
                 value={amountPaid}
                 onChange={(event) => setAmountPaid(event.target.value)}
               />
               <span className="hint">Boleh berbeda dari total sewa bila ada kesepakatan khusus.</span>
             </div>
-            <div className="field">
-              <label className="label" htmlFor="cod-method">Metode pembayaran</label>
-              <select
-                id="cod-method"
-                className="select"
-                value={paymentMethod}
-                onChange={(event) => setPaymentMethod(event.target.value)}
-              >
-                <option value="cash">Tunai (COD)</option>
-                <option value="transfer">Transfer</option>
-              </select>
-            </div>
+            <p className="hint">Metode pembayaran: tunai saat COD.</p>
             <div className="field">
               <label className="label" htmlFor="cod-notes">Catatan <span className="muted">(opsional)</span></label>
               <textarea
@@ -646,6 +705,8 @@ export default function RentalDetail({ id }) {
   const { data, loading, error, reload } = useApi(() => rentalApi.detail(id), [id])
   const rental = data?.rental || null
   const codQuery = useApi(async () => {
+    // COD data only exists once the owner has approved.
+    if (!['approved', 'completed', 'cancelled'].includes(rental?.status)) return null
     try {
       const result = await rentalApi.cod(id)
       return result?.cod || null
@@ -675,7 +736,7 @@ export default function RentalDetail({ id }) {
     return () => clearTimeout(timer)
   }, [query.chat, rental?.id])
 
-  if (loading) {
+  if (loading && !rental) {
     return (
       <div className="container page">
         <Loading label="Memuat detail penyewaan…" />
@@ -727,6 +788,7 @@ export default function RentalDetail({ id }) {
       await refresh(message)
     } catch (err) {
       setActionError(err)
+      await reloadAll()
     } finally {
       setBusy(null)
     }
@@ -845,7 +907,7 @@ export default function RentalDetail({ id }) {
               >
                 {rental.listing?.cover_photo_url ? (
                   <img
-                    src={rental.listing.cover_photo_url}
+                    src={assetUrl(rental.listing.cover_photo_url)}
                     alt={rental.listing.title}
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
@@ -893,6 +955,31 @@ export default function RentalDetail({ id }) {
             </div>
           </section>
 
+          {rental.offered_price_per_day || rental.listing?.rental_terms ? (
+            <section className="card card-pad-lg">
+              <h2 className="section-title" style={{ fontSize: 18 }}>Harga & ketentuan</h2>
+              {rental.offered_price_per_day ? (
+                <p className="body-text mt-2">
+                  Penyewa menawar <strong>{formatRupiah(rental.offered_price_per_day)}</strong> per hari
+                  {rental.listed_price_per_day
+                    ? ` (harga penyedia ${formatRupiah(rental.listed_price_per_day)})`
+                    : ''}
+                  .{' '}
+                  {rental.status === 'pending'
+                    ? isOwner
+                      ? 'Menyetujui pengajuan berarti menerima tawaran ini.'
+                      : 'Menunggu keputusan pemilik.'
+                    : ''}
+                </p>
+              ) : null}
+              {rental.listing?.rental_terms ? (
+                <p className="body-text mt-2" style={{ whiteSpace: 'pre-line' }}>
+                  {rental.listing.rental_terms}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
           <section className="card card-pad-lg">
             <h2 className="section-title" style={{ fontSize: 18 }}>Pihak transaksi</h2>
             <div className="grid cols-2 mt-3">
@@ -924,6 +1011,8 @@ export default function RentalDetail({ id }) {
             {events.length ? (
               <div className="timeline mt-4">
                 {events.map((event, index) => {
+                  // Entries without a from_status are COD or agreement steps, described by their note.
+                  const isStep = !event.from_status && Boolean(event.note)
                   const status = rentalStatus(event.to_status)
                   const current = index === events.length - 1
                   return (
@@ -933,11 +1022,11 @@ export default function RentalDetail({ id }) {
                     >
                       <span className="timeline-dot" />
                       <div className="timeline-title">
-                        {status.label}
+                        {isStep ? event.note : status.label}
                         {event.actor?.name ? <span className="muted"> · oleh {event.actor.name}</span> : null}
                       </div>
                       <div className="timeline-meta">{formatDateTime(event.created_at)}</div>
-                      {event.note ? <div className="tiny body-text mt-1">“{event.note}”</div> : null}
+                      {event.note && !isStep ? <div className="tiny body-text mt-1">“{event.note}”</div> : null}
                     </div>
                   )
                 })}

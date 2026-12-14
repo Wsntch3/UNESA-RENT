@@ -18,8 +18,16 @@ function isActive(pathname, to) {
   return pathname === to || pathname.startsWith(`${to}/`)
 }
 
+function notificationTarget({ type = '', data = {} }) {
+  if (data.rental_id) return `/penyewaan/${data.rental_id}`
+  if (type.startsWith('ktm_')) return '/profil'
+  if (type.startsWith('listing_')) return '/barang-saya'
+  if (type === 'report_status') return '/lapor'
+  return null
+}
+
 export function Layout({ children }) {
-  const { pathname } = useLocation()
+  const { pathname, path } = useLocation()
   const { navigate } = useRouter()
   const { status, user, logout, ktmVerified } = useAuth()
 
@@ -38,7 +46,18 @@ export function Layout({ children }) {
     setMenuOpen(false)
     setBellOpen(false)
     setUserOpen(false)
-  }, [pathname])
+  }, [path])
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      setMenuOpen(false)
+      setBellOpen(false)
+      setUserOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     const onDocClick = (event) => {
@@ -85,8 +104,8 @@ export function Layout({ children }) {
     }
     setBellOpen(false)
     loadNotifications()
-    const rentalId = item.data?.rental_id
-    if (rentalId) navigate(`/penyewaan/${rentalId}`)
+    const target = notificationTarget(item)
+    if (target) navigate(target)
   }
 
   const links = authed ? [...PUBLIC_LINKS, ...PRIVATE_LINKS] : PUBLIC_LINKS
@@ -106,7 +125,11 @@ export function Layout({ children }) {
             <span className="brand-pill">FT</span>
           </Link>
 
-          <nav className={`nav-links ${menuOpen ? 'open' : ''}`} aria-label="Navigasi utama">
+          <nav
+            className={`nav-links ${menuOpen ? 'open' : ''}`}
+            aria-label="Navigasi utama"
+            onClick={(event) => event.target.closest('a') && setMenuOpen(false)}
+          >
             {links.map((link) => (
               <Link
                 key={link.to}

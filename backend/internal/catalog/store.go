@@ -32,4 +32,5 @@ type Store interface {
 	Takedown(ctx context.Context, id, adminID, reason string) error
 	Restore(ctx context.Context, id string) error
 	LogAction(ctx context.Context, actorID, action, targetID, reason string) error
+	Notify(ctx context.Context, userID, kind, title, body, listingID string) error
 }

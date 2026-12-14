@@ -1,3 +1,5 @@
+import { assetUrl } from './http'
+
 const rupiah = new Intl.NumberFormat('id-ID', {
   style: 'currency',
   currency: 'IDR',
@@ -151,17 +153,13 @@ export function fileSize(bytes) {
 
 export function listingPhotoUrl(listing) {
   if (!listing) return null
-  if (listing.cover_photo?.url) return listing.cover_photo.url
-  const photo = listing.photos?.[0]
-  return photo?.url || null
+  return assetUrl(listing.cover_photo?.url || listing.photos?.[0]?.url)
 }
 
 export function categoryIcon(slug) {
   switch (slug) {
-    case 'elektronik':
-      return 'devices'
-    case 'fotografi':
-      return 'photo_camera'
+    case 'buku-referensi':
+      return 'menu_book'
     case 'olahraga':
       return 'sports_soccer'
     case 'alat-tulis':

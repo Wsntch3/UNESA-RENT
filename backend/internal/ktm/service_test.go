@@ -289,3 +289,5 @@ func TestFileOnlyOwnerOrAdmin(t *testing.T) {
 		adminRC.Close()
 	}
 }
+
+func (f *fakeStore) Notify(_ context.Context, _, _, _, _ string) error { return nil }

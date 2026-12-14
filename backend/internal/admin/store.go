@@ -69,9 +69,35 @@ func (s *PostgresStore) CreateReport(ctx context.Context, reporterID string, in 
 	return report, nil
 }
 
+const reportSelect = `
+	SELECT r.id::text, r.reporter_id::text, u.name, coalesce(r.rental_id::text, ''),
+	       coalesce(r.listing_id::text, ''), r.type, r.subject, r.body, r.status,
+	       r.resolution_note, r.resolved_at, r.created_at, r.forwarded_at
+	  FROM reports r JOIN users u ON u.id = r.reporter_id`
+
+func scanReport(row pgx.Row) (Report, error) {
+	var item Report
+	var rentalID, listingID string
+	err := row.Scan(&item.ID, &item.ReporterID, &item.ReporterName, &rentalID, &listingID,
+		&item.Type, &item.Subject, &item.Body, &item.Status, &item.ResolutionNote,
+		&item.ResolvedAt, &item.CreatedAt, &item.ForwardedAt)
+	if rentalID != "" {
+		item.RentalID = &rentalID
+	}
+	if listingID != "" {
+		item.ListingID = &listingID
+	}
+	item.Attachments = []Attachment{}
+	return item, err
+}
+
 func (s *PostgresStore) Reports(ctx context.Context, f ReportFilter) ([]Report, int, error) {
 	where := []string{"TRUE"}
 	args := []any{}
+	if reporter := strings.TrimSpace(f.ReporterID); reporter != "" {
+		args = append(args, reporter)
+		where = append(where, fmt.Sprintf("r.reporter_id = $%d::uuid", len(args)))
+	}
 	if status := strings.TrimSpace(f.Status); status != "" {
 		args = append(args, status)
 		where = append(where, fmt.Sprintf("r.status = $%d", len(args)))
@@ -86,11 +112,7 @@ func (s *PostgresStore) Reports(ctx context.Context, f ReportFilter) ([]Report, 
 		return nil, 0, mapError(err)
 	}
 	args = append(args, f.Limit, f.Offset)
-	rows, err := s.pool.Query(ctx, `
-		SELECT r.id::text, r.reporter_id::text, u.name, coalesce(r.rental_id::text, ''),
-		       coalesce(r.listing_id::text, ''), r.type, r.subject, r.body, r.status,
-		       r.resolution_note, r.resolved_at, r.created_at
-		  FROM reports r JOIN users u ON u.id = r.reporter_id
+	rows, err := s.pool.Query(ctx, reportSelect+`
 		 WHERE `+clause+`
 		 ORDER BY r.created_at DESC, r.id DESC
 		 LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
@@ -100,46 +122,97 @@ func (s *PostgresStore) Reports(ctx context.Context, f ReportFilter) ([]Report, 
 	defer rows.Close()
 	list := make([]Report, 0)
 	for rows.Next() {
-		var item Report
-		var rentalID, listingID string
-		if err := rows.Scan(&item.ID, &item.ReporterID, &item.ReporterName, &rentalID, &listingID,
-			&item.Type, &item.Subject, &item.Body, &item.Status, &item.ResolutionNote,
-			&item.ResolvedAt, &item.CreatedAt); err != nil {
+		item, err := scanReport(rows)
+		if err != nil {
 			return nil, 0, mapError(err)
-		}
-		if rentalID != "" {
-			item.RentalID = &rentalID
-		}
-		if listingID != "" {
-			item.ListingID = &listingID
 		}
 		list = append(list, item)
 	}
-	return list, total, mapError(rows.Err())
+	if err := rows.Err(); err != nil {
+		return nil, 0, mapError(err)
+	}
+	rows.Close()
+	for i := range list {
+		if list[i].Attachments, err = s.attachments(ctx, list[i].ID); err != nil {
+			return nil, 0, err
+		}
+	}
+	return list, total, nil
 }
 
 func (s *PostgresStore) ReportByID(ctx context.Context, id string) (Report, error) {
-	var item Report
-	var rentalID, listingID string
-	err := s.pool.QueryRow(ctx, `
-		SELECT r.id::text, r.reporter_id::text, u.name, coalesce(r.rental_id::text, ''),
-		       coalesce(r.listing_id::text, ''), r.type, r.subject, r.body, r.status,
-		       r.resolution_note, r.resolved_at, r.created_at
-		  FROM reports r JOIN users u ON u.id = r.reporter_id
-		 WHERE r.id = $1::uuid`, id).Scan(
-		&item.ID, &item.ReporterID, &item.ReporterName, &rentalID, &listingID,
-		&item.Type, &item.Subject, &item.Body, &item.Status, &item.ResolutionNote,
-		&item.ResolvedAt, &item.CreatedAt)
+	item, err := scanReport(s.pool.QueryRow(ctx, reportSelect+` WHERE r.id = $1::uuid`, id))
 	if err != nil {
 		return Report{}, mapError(err)
 	}
-	if rentalID != "" {
-		item.RentalID = &rentalID
+	item.Attachments, err = s.attachments(ctx, item.ID)
+	return item, err
+}
+
+func (s *PostgresStore) attachments(ctx context.Context, reportID string) ([]Attachment, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, filename, mime_type, file_size_bytes, created_at
+		  FROM report_attachments WHERE report_id = $1::uuid ORDER BY created_at, id`, reportID)
+	if err != nil {
+		return nil, mapError(err)
 	}
-	if listingID != "" {
-		item.ListingID = &listingID
+	defer rows.Close()
+	list := make([]Attachment, 0)
+	for rows.Next() {
+		var a Attachment
+		if err := rows.Scan(&a.ID, &a.Filename, &a.MimeType, &a.SizeBytes, &a.CreatedAt); err != nil {
+			return nil, mapError(err)
+		}
+		list = append(list, a)
 	}
-	return item, nil
+	return list, mapError(rows.Err())
+}
+
+func (s *PostgresStore) InsertAttachment(ctx context.Context, reportID, key string, a Attachment) (Attachment, error) {
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO report_attachments (report_id, storage_key, filename, mime_type, file_size_bytes)
+		VALUES ($1::uuid, $2, $3, $4, $5)
+		RETURNING id::text, created_at`,
+		reportID, key, a.Filename, a.MimeType, a.SizeBytes,
+	).Scan(&a.ID, &a.CreatedAt)
+	return a, mapError(err)
+}
+
+func (s *PostgresStore) AttachmentKey(ctx context.Context, reportID, attachmentID string) (string, Attachment, error) {
+	var key string
+	var a Attachment
+	err := s.pool.QueryRow(ctx, `
+		SELECT storage_key, id::text, filename, mime_type, file_size_bytes, created_at
+		  FROM report_attachments WHERE report_id = $1::uuid AND id = $2::uuid`, reportID, attachmentID,
+	).Scan(&key, &a.ID, &a.Filename, &a.MimeType, &a.SizeBytes, &a.CreatedAt)
+	return key, a, mapError(err)
+}
+
+// MarkForwarded mengembalikan false bila laporan sudah pernah diteruskan.
+func (s *PostgresStore) MarkForwarded(ctx context.Context, reportID, adminID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE reports
+		   SET forwarded_at = now(), forwarded_by = $2::uuid,
+		       status = CASE WHEN status = 'open' THEN 'in_review' ELSE status END
+		 WHERE id = $1::uuid AND forwarded_at IS NULL`, reportID, adminID)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (s *PostgresStore) IsRentalParticipant(ctx context.Context, rentalID, userID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM rentals WHERE id = $1::uuid AND (renter_id = $2::uuid OR owner_id = $2::uuid))`,
+		rentalID, userID).Scan(&ok)
+	return ok, mapError(err)
+}
+
+func (s *PostgresStore) ListingExists(ctx context.Context, listingID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM listings WHERE id = $1::uuid)`, listingID).Scan(&ok)
+	return ok, mapError(err)
 }
 
 func (s *PostgresStore) ResolveReport(ctx context.Context, id, adminID, status, note string) (Report, error) {
@@ -156,14 +229,14 @@ func (s *PostgresStore) ResolveReport(ctx context.Context, id, adminID, status, 
 	return s.ReportByID(ctx, id)
 }
 
-func (s *PostgresStore) Notify(ctx context.Context, userID, title, body string, data map[string]any) error {
+func (s *PostgresStore) Notify(ctx context.Context, userID, kind, title, body string, data map[string]any) error {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO notifications (user_id, type, title, body, data)
-		VALUES ($1::uuid, 'report_status', $2, $3, $4::jsonb)`, userID, title, body, raw)
+		VALUES ($1::uuid, $2, $3, $4, $5::jsonb)`, userID, kind, title, body, string(raw))
 	return mapError(err)
 }
 
@@ -176,13 +249,13 @@ func (s *PostgresStore) userName(ctx context.Context, id string) (string, error)
 func (s *PostgresStore) AdminUsers(ctx context.Context, f UserFilter) ([]AdminUser, int, error) {
 	where, args := userFilter(f)
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM users u WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
 		return nil, 0, mapError(err)
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.id::text, u.name, u.email, u.role, u.status, coalesce(u.nim, ''),
-		       coalesce(is_ktm_verified(u.id), false), u.created_at, u.last_login_at
+		       `+verifiedExpr+`, u.created_at, u.last_login_at
 		  FROM users u
 		 WHERE `+strings.Join(where, " AND ")+`
 		 ORDER BY u.created_at DESC
@@ -206,9 +279,9 @@ func (s *PostgresStore) AdminUsers(ctx context.Context, f UserFilter) ([]AdminUs
 func (s *PostgresStore) AdminUserByID(ctx context.Context, id string) (AdminUser, error) {
 	var item AdminUser
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, name, email, role, status, coalesce(nim, ''),
-		       coalesce(is_ktm_verified(id), false), created_at, last_login_at
-		  FROM users WHERE id = $1::uuid`, id).Scan(
+		SELECT u.id::text, u.name, u.email, u.role, u.status, coalesce(u.nim, ''),
+		       `+verifiedExpr+`, u.created_at, u.last_login_at
+		  FROM users u WHERE u.id = $1::uuid`, id).Scan(
 		&item.ID, &item.Name, &item.Email, &item.Role, &item.Status, &item.NIM,
 		&item.IsVerified, &item.CreatedAt, &item.LastLoginAt)
 	return item, mapError(err)
@@ -218,7 +291,7 @@ func (s *PostgresStore) ExportUsers(ctx context.Context, f UserFilter) ([]AdminU
 	where, args := userFilter(f)
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.id::text, u.name, u.email, u.role, u.status, coalesce(u.nim, ''),
-		       coalesce(is_ktm_verified(u.id), false), u.created_at, u.last_login_at
+		       `+verifiedExpr+`, u.created_at, u.last_login_at
 		  FROM users u
 		 WHERE `+strings.Join(where, " AND ")+`
 		 ORDER BY u.created_at DESC`, args...)
@@ -238,6 +311,10 @@ func (s *PostgresStore) ExportUsers(ctx context.Context, f UserFilter) ([]AdminU
 	return list, mapError(rows.Err())
 }
 
+// Status verifikasi KTM, terlepas dari akun sedang ditangguhkan atau tidak.
+const verifiedExpr = `EXISTS (SELECT 1 FROM ktm_verifications k
+	WHERE k.user_id = u.id AND k.status = 'verified' AND k.nim_snapshot = u.nim)`
+
 func userFilter(f UserFilter) ([]string, []any) {
 	where := []string{"TRUE"}
 	args := []any{}
@@ -254,7 +331,7 @@ func userFilter(f UserFilter) ([]string, []any) {
 		where = append(where, fmt.Sprintf("u.status = $%d", len(args)))
 	}
 	if v := strings.ToLower(strings.TrimSpace(f.Verified)); v == "true" || v == "false" {
-		where = append(where, fmt.Sprintf("coalesce(is_ktm_verified(u.id), false) = %t", v == "true"))
+		where = append(where, fmt.Sprintf("%s = %t", verifiedExpr, v == "true"))
 	}
 	return where, args
 }
@@ -280,13 +357,13 @@ func (s *PostgresStore) DeleteUnverifiedUser(ctx context.Context, id string) err
 	defer tx.Rollback(ctx)
 
 	var verified bool
-	var role string
+	var role, status string
 	if err := tx.QueryRow(ctx, `
-		SELECT coalesce(is_ktm_verified(id), false), role FROM users WHERE id = $1::uuid FOR UPDATE`, id).
-		Scan(&verified, &role); err != nil {
+		SELECT `+verifiedExpr+`, u.role, u.status FROM users u WHERE u.id = $1::uuid FOR UPDATE`, id).
+		Scan(&verified, &role, &status); err != nil {
 		return mapError(err)
 	}
-	if verified || role != "mahasiswa" {
+	if verified || role != "mahasiswa" || status != "active" {
 		return ErrUserVerified
 	}
 	var count int
@@ -315,7 +392,7 @@ func (s *PostgresStore) LogAction(ctx context.Context, actorID, action, targetTy
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO moderation_actions (actor_id, action, target_type, target_id, reason, metadata)
 		VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6::jsonb)`,
-		actorID, action, targetType, targetID, reason, raw)
+		actorID, action, targetType, targetID, reason, string(raw))
 	return mapError(err)
 }
 
@@ -394,7 +471,7 @@ func (s *PostgresStore) Stats(ctx context.Context) (Stats, error) {
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM users),
-			(SELECT count(*) FROM users u WHERE coalesce(is_ktm_verified(u.id), false)),
+			(SELECT count(*) FROM users u WHERE `+verifiedExpr+`),
 			(SELECT count(*) FROM listings WHERE is_active = true),
 			(SELECT count(*) FROM reports WHERE status IN ('open', 'in_review')),
 			(SELECT count(*) FROM rental_documents),

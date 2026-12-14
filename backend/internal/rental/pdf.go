@@ -50,7 +50,24 @@ func field(pdf *fpdf.Fpdf, label, value string) {
 }
 
 func money(value int) string {
-	return fmt.Sprintf("Rp%d", value)
+	digits := fmt.Sprintf("%d", value)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "." + digits[i:]
+	}
+	return "Rp" + digits
+}
+
+func BuildTranscriptPDF(text string) []byte {
+	pdf := newPDF("TRANSKRIP CHAT")
+	paragraph(pdf, text)
+	return toBytes(pdf)
+}
+
+func confirmationText(at *time.Time) string {
+	if at == nil {
+		return "Belum mengonfirmasi"
+	}
+	return "Setuju: " + at.In(jakarta).Format("2006-01-02 15:04") + " WIB"
 }
 
 func programFromNIM(nim string) string {
@@ -74,6 +91,9 @@ func BuildAgreementPDF(r Rental, ownerNIM, renterNIM, location string) ([]byte, 
 	field(pdf, "Periode", r.StartDate+" s.d. "+r.EndDate)
 	field(pdf, "Jumlah hari", fmt.Sprintf("%d hari", r.TotalDays))
 	field(pdf, "Harga per hari", money(r.PricePerDaySnapshot))
+	if r.OfferedPricePerDay != nil && r.ListedPricePerDay != nil {
+		field(pdf, "Harga awal", money(*r.ListedPricePerDay)+" (disepakati lewat tawaran)")
+	}
 	field(pdf, "Total pembayaran", money(r.TotalPrice))
 	field(pdf, "Lokasi COD", location)
 
@@ -85,6 +105,9 @@ func BuildAgreementPDF(r Rental, ownerNIM, renterNIM, location string) ([]byte, 
 	paragraph(pdf, "3. Barang wajib dikembalikan tepat pada tanggal yang disepakati dalam keadaan baik.")
 	paragraph(pdf, "4. Kerusakan akibat pemakaian tidak wajar menjadi tanggung jawab penyewa.")
 	paragraph(pdf, "5. Perjanjian ini adalah dokumen komunitas UNESA Rent, bukan akta notaris.")
+	if r.Listing.RentalTerms != "" {
+		paragraph(pdf, "Syarat tambahan dari penyedia: "+r.Listing.RentalTerms)
+	}
 
 	pdf.Ln(6)
 	pdf.SetFont("Helvetica", "", 10)
@@ -92,8 +115,8 @@ func BuildAgreementPDF(r Rental, ownerNIM, renterNIM, location string) ([]byte, 
 	pdf.CellFormat(85, 6, "Penyewa,", "", 1, "L", false, 0, "")
 	pdf.CellFormat(85, 6, "( "+r.Owner.Name+" )", "", 0, "L", false, 0, "")
 	pdf.CellFormat(85, 6, "( "+r.Renter.Name+" )", "", 1, "L", false, 0, "")
-	pdf.CellFormat(85, 6, "Dicatat: "+time.Now().Format("2006-01-02 15:04"), "", 0, "L", false, 0, "")
-	pdf.CellFormat(85, 6, "Dicatat: "+time.Now().Format("2006-01-02 15:04"), "", 1, "L", false, 0, "")
+	pdf.CellFormat(85, 6, confirmationText(r.ApprovedAt), "", 0, "L", false, 0, "")
+	pdf.CellFormat(85, 6, confirmationText(r.RenterConfirmedAt), "", 1, "L", false, 0, "")
 
 	pdf.Ln(6)
 	pdf.SetFont("Helvetica", "I", 8)

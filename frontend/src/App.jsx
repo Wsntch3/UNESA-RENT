@@ -82,10 +82,10 @@ function NotFound() {
 function renderPrivate(pathname) {
   if (pathname === '/dashboard') return <Dashboard />
   if (pathname === '/barang-saya') return <MyListings />
-  if (pathname === '/barang-saya/baru') return <ListingForm />
+  if (pathname === '/barang-saya/baru') return <ListingForm key="new" />
 
   const editMatch = matchPath('/barang-saya/:id/edit', pathname)
-  if (editMatch) return <ListingForm id={editMatch.id} />
+  if (editMatch) return <ListingForm key={editMatch.id} id={editMatch.id} />
 
   if (pathname === '/penyewaan') return <Rentals />
 

@@ -144,6 +144,8 @@ func (s *Service) Verify(ctx context.Context, adminID, id string, confirmNIM boo
 		return Submission{}, err
 	}
 	s.logAction(ctx, adminID, "verify_ktm", sub.ID, "")
+	s.notify(ctx, sub.UserID, "ktm_verified", "KTM terverifikasi",
+		"KTM kamu sudah diverifikasi. Sekarang kamu bisa menyewa dan menyewakan barang.")
 
 	return s.store.GetByID(ctx, sub.ID)
 }
@@ -166,6 +168,7 @@ func (s *Service) Reject(ctx context.Context, adminID, id, reason string) (Submi
 		return Submission{}, err
 	}
 	s.logAction(ctx, adminID, "reject_ktm", sub.ID, reason)
+	s.notify(ctx, sub.UserID, "ktm_rejected", "KTM ditolak", "Unggah ulang KTM kamu. Alasan: "+reason)
 
 	return s.store.GetByID(ctx, sub.ID)
 }
@@ -188,6 +191,8 @@ func (s *Service) Revoke(ctx context.Context, adminID, id, reason string) (Submi
 		return Submission{}, err
 	}
 	s.logAction(ctx, adminID, "revoke_ktm", sub.ID, reason)
+	s.notify(ctx, sub.UserID, "ktm_revoked", "Verifikasi KTM dicabut",
+		"Barangmu disembunyikan dari katalog sampai KTM diverifikasi lagi. Alasan: "+reason)
 
 	return s.store.GetByID(ctx, sub.ID)
 }
@@ -211,6 +216,12 @@ func (s *Service) File(ctx context.Context, requesterID, requesterRole, id strin
 
 	s.logAction(ctx, requesterID, "view_ktm_file", sub.ID, "")
 	return sub, file, nil
+}
+
+func (s *Service) notify(ctx context.Context, userID, kind, title, body string) {
+	if err := s.store.Notify(ctx, userID, kind, title, body); err != nil {
+		slog.Warn("gagal membuat notifikasi KTM", "user", userID, "type", kind, "error", err)
+	}
 }
 
 func (s *Service) logAction(ctx context.Context, actorID, action, targetID, reason string) {

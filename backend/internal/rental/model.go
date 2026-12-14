@@ -26,6 +26,8 @@ type ListingSummary struct {
 	ID            string `json:"id"`
 	Title         string `json:"title"`
 	CoverPhotoURL string `json:"cover_photo_url,omitempty"`
+	Location      string `json:"location,omitempty"`
+	RentalTerms   string `json:"rental_terms,omitempty"`
 }
 
 type Rental struct {
@@ -39,6 +41,10 @@ type Rental struct {
 	TotalDays           int    `json:"total_days"`
 	TotalPrice          int    `json:"total_price"`
 	PricePerDaySnapshot int    `json:"price_per_day_snapshot"`
+	OfferedPricePerDay  *int   `json:"offered_price_per_day,omitempty"`
+	ListedPricePerDay   *int   `json:"listed_price_per_day,omitempty"`
+
+	RenterConfirmedAt *time.Time `json:"renter_confirmed_at,omitempty"`
 
 	Status          Status  `json:"status"`
 	RejectionReason *string `json:"rejection_reason,omitempty"`
@@ -123,6 +129,15 @@ type CODSummary struct {
 	RenterNIM string `json:"renter_nim,omitempty"`
 }
 
+// DocumentDraft adalah dokumen yang file-nya sudah tersimpan tetapi belum dicatat di database.
+type DocumentDraft struct {
+	Type, Key, MimeType    string
+	Size                   int64
+	Checksum               string
+	UploadedBy, Visibility string
+	Metadata               map[string]any
+}
+
 type CODProofInput struct {
 	Note string `json:"note"`
 }
@@ -191,6 +206,15 @@ type Unavailable struct {
 type DateInput struct {
 	StartDate string `json:"start_date"`
 	EndDate   string `json:"end_date"`
+	// Tawaran harga sewa per hari dari penyewa; kosong berarti harga listing.
+	OfferedPricePerDay *int `json:"offered_price_per_day,omitempty"`
+}
+
+type ListingInfo struct {
+	OwnerID     string
+	Active      bool
+	PricePerDay int
+	MaxDays     int
 }
 
 type MessageInput struct {
@@ -239,4 +263,7 @@ var (
 	ErrInvalidPassword   = errors.New("password admin tidak benar")
 	ErrDocumentNotFound  = errors.New("dokumen tidak ditemukan")
 	ErrMissingProof      = errors.New("bukti foto wajib diunggah")
+
+	ErrAgreementUnconfirmed = errors.New("penyewa belum mengonfirmasi perjanjian")
+	ErrListingUnavailable   = errors.New("barang tidak tersedia untuk disewa")
 )

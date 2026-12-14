@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useRouter } from '../router'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useLocation, useRouter } from '../router'
 import { useAuth } from '../auth/useAuth'
 import { catalogApi } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { conditionLabel, dateRange, formatDate, todayISO } from '../lib/format'
+import { assetUrl } from '../lib/http'
+import {
+  MAX_ITEM_VALUE,
+  MAX_PHOTOS,
+  MAX_RENTAL_DAYS,
+  listingErrors,
+  photoProblem,
+} from '../lib/listingRules'
 import {
   Alert,
   ErrorBox,
@@ -19,12 +27,16 @@ const EMPTY_FORM = {
   category_id: '',
   campus_location_id: '',
   price_per_day: '',
+  estimated_value: '',
   condition_percent: 90,
+  max_rental_days: '30',
+  rental_terms: '',
 }
 
 export default function ListingForm({ id }) {
   const editing = Boolean(id)
   const { navigate } = useRouter()
+  const { query } = useLocation()
   const { ktmVerified, ktmLoading } = useAuth()
 
   const { data: categoriesData } = useApi(() => catalogApi.categories(), [])
@@ -58,7 +70,7 @@ export default function ListingForm({ id }) {
   const [uploading, setUploading] = useState(false)
   const [photoError, setPhotoError] = useState(null)
   const [photoBusy, setPhotoBusy] = useState(null)
-  const fileInput = useRef(null)
+  const [staged, setStaged] = useState([])
 
   const [blockStart, setBlockStart] = useState(todayISO())
   const [blockEnd, setBlockEnd] = useState(todayISO())
@@ -83,25 +95,25 @@ export default function ListingForm({ id }) {
       category_id: listing.category?.id || '',
       campus_location_id: listing.campus_location?.id || '',
       price_per_day: String(listing.price_per_day || ''),
+      estimated_value: String(listing.estimated_value || ''),
       condition_percent: listing.condition_percent || 90,
+      max_rental_days: String(listing.max_rental_days || 30),
+      rental_terms: listing.rental_terms || '',
     })
   }, [listing?.id, listing?.updated_at])
 
+  // A retired category (Elektronik, Fotografi) must be re-chosen instead of being sent silently.
   useEffect(() => {
-    if (!categories.length) return
-    setForm((prev) => {
-      if (prev.category_id) return prev
-      return { ...prev, category_id: categories[0].id }
-    })
-  }, [categories])
+    if (!editing || !categories.length) return
+    setForm((prev) =>
+      !prev.category_id || categories.some((item) => item.id === prev.category_id)
+        ? prev
+        : { ...prev, category_id: '' },
+    )
+  }, [editing, categories, form.category_id])
 
-  useEffect(() => {
-    if (!locations.length) return
-    setForm((prev) => {
-      if (prev.campus_location_id) return prev
-      return { ...prev, campus_location_id: locations[0].id }
-    })
-  }, [locations])
+  const stagedUrls = useMemo(() => staged.map((file) => URL.createObjectURL(file)), [staged])
+  useEffect(() => () => stagedUrls.forEach((url) => URL.revokeObjectURL(url)), [stagedUrls])
 
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
 
@@ -109,6 +121,13 @@ export default function ListingForm({ id }) {
     event.preventDefault()
     setSaveError(null)
     setFeedback(null)
+
+    const fields = listingErrors(form)
+    if (!editing && !staged.length) fields.photo = 'Tambahkan minimal 1 foto barang'
+    if (Object.keys(fields).length) {
+      setSaveError({ message: 'Periksa isian yang ditandai.', fields })
+      return
+    }
     setSaving(true)
 
     const payload = {
@@ -117,7 +136,10 @@ export default function ListingForm({ id }) {
       category_id: form.category_id,
       campus_location_id: form.campus_location_id,
       price_per_day: Number(form.price_per_day),
+      estimated_value: Number(form.estimated_value),
       condition_percent: Number(form.condition_percent),
+      max_rental_days: Number(form.max_rental_days),
+      rental_terms: form.rental_terms.trim(),
     }
 
     try {
@@ -127,7 +149,15 @@ export default function ListingForm({ id }) {
         setFeedback({ tone: 'success', message: 'Perubahan listing berhasil disimpan.' })
       } else {
         const result = await catalogApi.create(payload)
-        navigate(`/barang-saya/${result.listing.id}/edit`)
+        let failed = 0
+        for (const file of staged) {
+          try {
+            await catalogApi.addPhoto(result.listing.id, file)
+          } catch {
+            failed += 1
+          }
+        }
+        navigate(`/barang-saya/${result.listing.id}/edit?foto=${failed ? 'gagal' : 'ok'}`)
       }
     } catch (err) {
       setSaveError(err)
@@ -142,12 +172,9 @@ export default function ListingForm({ id }) {
     if (!file) return
 
     setPhotoError(null)
-    if (!['image/jpeg', 'image/png'].includes(file.type)) {
-      setPhotoError({ message: 'Format file harus JPEG atau PNG.' })
-      return
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setPhotoError({ message: 'Ukuran file maksimal 5 MB.' })
+    const problem = photoProblem(file)
+    if (problem) {
+      setPhotoError({ message: problem })
       return
     }
 
@@ -160,6 +187,14 @@ export default function ListingForm({ id }) {
     } finally {
       setUploading(false)
     }
+  }
+
+  const stagePhotos = (event) => {
+    const files = Array.from(event.target.files || [])
+    event.target.value = ''
+    const problem = files.map(photoProblem).find(Boolean)
+    setPhotoError(problem ? { message: problem } : null)
+    setStaged((prev) => [...prev, ...files.filter((file) => !photoProblem(file))].slice(0, MAX_PHOTOS))
   }
 
   const deletePhoto = async (photoId) => {
@@ -207,7 +242,7 @@ export default function ListingForm({ id }) {
     }
   }
 
-  if (editing && loading) {
+  if (editing && loading && !mineData) {
     return (
       <div className="container page">
         <Loading label="Memuat listing…" />
@@ -242,7 +277,7 @@ export default function ListingForm({ id }) {
         title={editing ? 'Edit barang' : 'Sewakan barangmu'}
         subtitle="Punya barang yang sedang tidak dipakai? Sewakan ke sesama mahasiswa teknik dengan aman dan praktis via COD kampus."
         actions={
-          editing && listing?.is_active ? (
+          editing && listing && !listing.hidden_reason ? (
             <Link to={`/barang/${id}`} className="btn btn-outline">
               <Icon name="visibility" /> Lihat di katalog
             </Link>
@@ -265,6 +300,18 @@ export default function ListingForm({ id }) {
       {feedback ? (
         <div className="mb-4">
           <Alert tone={feedback.tone} icon="check_circle">{feedback.message}</Alert>
+        </div>
+      ) : null}
+
+      {query.foto === 'gagal' ? (
+        <div className="mb-4">
+          <Alert tone="warning" icon="warning" title="Sebagian foto gagal diunggah">
+            Barang sudah tersimpan. Unggah ulang fotonya di bagian Foto barang.
+          </Alert>
+        </div>
+      ) : query.foto === 'ok' && !feedback ? (
+        <div className="mb-4">
+          <Alert tone="success" icon="check_circle">Barang tersimpan beserta fotonya.</Alert>
         </div>
       ) : null}
 
@@ -311,10 +358,31 @@ export default function ListingForm({ id }) {
               </Field>
 
               <Field
+                label="Perkiraan nilai barang (Rp)"
+                htmlFor="value"
+                required
+                hint="Harga wajar barang ini, maksimal Rp500.000."
+                error={saveError?.fields?.estimated_value}
+              >
+                <input
+                  id="value"
+                  className="input"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max={MAX_ITEM_VALUE}
+                  value={form.estimated_value}
+                  onChange={set('estimated_value')}
+                  placeholder="150000"
+                  required
+                />
+              </Field>
+
+              <Field
                 label="Harga sewa per hari (Rp)"
                 htmlFor="price"
                 required
-                hint="1 – 10.000.000"
+                hint="Rp1 – Rp500.000 dan tidak melebihi nilai barang."
                 error={saveError?.fields?.price_per_day}
               >
                 <input
@@ -323,7 +391,7 @@ export default function ListingForm({ id }) {
                   type="number"
                   inputMode="numeric"
                   min="1"
-                  max="10000000"
+                  max={MAX_ITEM_VALUE}
                   value={form.price_per_day}
                   onChange={set('price_per_day')}
                   placeholder="25000"
@@ -350,11 +418,32 @@ export default function ListingForm({ id }) {
                   <span className="badge badge-muted nowrap">{form.condition_percent}%</span>
                 </div>
               </Field>
+
+              <Field
+                label="Durasi sewa maksimal (hari)"
+                htmlFor="max-days"
+                required
+                hint="1 – 30 hari per pengajuan."
+                error={saveError?.fields?.max_rental_days}
+              >
+                <input
+                  id="max-days"
+                  className="input"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max={MAX_RENTAL_DAYS}
+                  value={form.max_rental_days}
+                  onChange={set('max_rental_days')}
+                  required
+                />
+              </Field>
             </div>
 
             <Field
               label="Deskripsi barang"
               htmlFor="description"
+              required
               hint={`${form.description.length}/2000 karakter. Jelaskan kelengkapan, kondisi, dan aturan pemakaian.`}
               error={saveError?.fields?.description}
             >
@@ -368,7 +457,66 @@ export default function ListingForm({ id }) {
               />
             </Field>
 
-            {saveError && !saveError.fields ? (
+            <Field
+              label="Ketentuan sewa"
+              htmlFor="terms"
+              hint="Opsional. Tampil di halaman barang dan di surat perjanjian."
+              error={saveError?.fields?.rental_terms}
+            >
+              <textarea
+                id="terms"
+                className="textarea"
+                rows={3}
+                value={form.rental_terms}
+                onChange={set('rental_terms')}
+                placeholder="Contoh: Kembalikan dalam keadaan bersih. Kerusakan diganti sesuai kesepakatan."
+                maxLength={1000}
+              />
+            </Field>
+
+            {!editing ? (
+              <div className="field">
+                <span className="label">
+                  Foto barang<span className="req">*</span>
+                </span>
+                <div className="photo-grid">
+                  {stagedUrls.map((url, index) => (
+                    <div className="photo-tile" key={url}>
+                      <img src={url} alt={`Foto ${index + 1}`} />
+                      <button
+                        type="button"
+                        className="remove"
+                        aria-label={`Hapus foto ${index + 1}`}
+                        onClick={() => setStaged((prev) => prev.filter((_, i) => i !== index))}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                  ))}
+                  {staged.length < MAX_PHOTOS ? (
+                    <label className="upload-tile">
+                      <Icon name="add_photo_alternate" size={26} />
+                      <span>Pilih foto</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png"
+                        multiple
+                        className="visually-hidden"
+                        onChange={stagePhotos}
+                      />
+                    </label>
+                  ) : null}
+                </div>
+                {photoError ? <span className="field-error">{photoError.message}</span> : null}
+                {saveError?.fields?.photo ? (
+                  <span className="field-error">{saveError.fields.photo}</span>
+                ) : (
+                  <span className="hint">Minimal 1, maksimal 3. JPEG/PNG, 5 MB per foto.</span>
+                )}
+              </div>
+            ) : null}
+
+            {saveError ? (
               <Alert tone="error" icon="error" title="Gagal menyimpan">
                 {saveError.message}
               </Alert>
@@ -402,7 +550,7 @@ export default function ListingForm({ id }) {
               <div className="photo-grid mt-4">
                 {photos.map((photo, index) => (
                   <div className="photo-tile" key={photo.id || index}>
-                    <img src={photo.url} alt={`Foto ${index + 1}`} />
+                    <img src={assetUrl(photo.url)} alt={`Foto ${index + 1}`} />
                     {index === 0 ? (
                       <span className="badge badge-primary primary-tag">
                         <Icon name="star" filled size={12} /> Utama
@@ -425,10 +573,9 @@ export default function ListingForm({ id }) {
                     {uploading ? <span className="spinner" /> : <Icon name="add_photo_alternate" size={26} />}
                     <span>{uploading ? 'Mengunggah…' : 'Tambah foto'}</span>
                     <input
-                      ref={fileInput}
                       type="file"
                       accept="image/jpeg,image/png"
-                      hidden
+                      className="visually-hidden"
                       onChange={uploadPhoto}
                       disabled={uploading}
                     />
@@ -444,15 +591,7 @@ export default function ListingForm({ id }) {
                 </div>
               </div>
             </section>
-          ) : (
-            <div className="alert alert-info">
-              <Icon name="photo_camera" />
-              <div className="alert-body">
-                Setelah listing dibuat, kamu bisa mengunggah maksimal 3 foto dan mengatur tanggal
-                yang diblokir di halaman edit.
-              </div>
-            </div>
-          )}
+          ) : null}
 
           {editing ? (
             <section className="card card-pad-lg">
@@ -543,11 +682,14 @@ export default function ListingForm({ id }) {
               <div className="kv">
                 <dt>Status</dt>
                 <dd>
-                  <span className={`badge ${listing?.is_active ? 'badge-success' : 'badge-warning'}`}>
-                    {editing ? (listing?.is_active ? 'Aktif' : 'Tidak aktif') : 'Draft baru'}
+                  <span className={`badge ${editing && !listing?.hidden_reason ? 'badge-success' : 'badge-warning'}`}>
+                    {editing ? (listing?.hidden_reason ? 'Tidak aktif' : 'Aktif') : 'Draft baru'}
                   </span>
                 </dd>
               </div>
+              {listing?.hidden_reason ? (
+                <p className="hint">Alasan: {listing.hidden_reason}.</p>
+              ) : null}
               {editing ? (
                 <>
                   <div className="kv">
@@ -575,11 +717,12 @@ export default function ListingForm({ id }) {
               <li><Icon name="check_circle" /><span>Gunakan judul spesifik: merek + tipe.</span></li>
               <li><Icon name="check_circle" /><span>Sebutkan kelengkapan di deskripsi.</span></li>
               <li><Icon name="check_circle" /><span>Pasang harga wajar dibanding barang sejenis.</span></li>
+              <li><Icon name="check_circle" /><span>Senjata, rokok, minuman keras, narkoba, dan jasa joki tidak boleh disewakan.</span></li>
               <li><Icon name="check_circle" /><span>Blokir tanggal saat barang tidak tersedia.</span></li>
             </ul>
           </div>
 
-          {editing ? (
+          {editing && listing && !listing.hidden_reason ? (
             <div className="card card-pad">
               <h3 className="card-title">Tautan publik</h3>
               <p className="hint mt-1">Bagikan listing ke teman satu angkatan.</p>

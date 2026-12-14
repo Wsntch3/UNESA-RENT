@@ -55,6 +55,9 @@ type Listing struct {
 	Description      string `json:"description"`
 	PricePerDay      int    `json:"price_per_day"`
 	ConditionPercent int    `json:"condition_percent"`
+	EstimatedValue   *int   `json:"estimated_value,omitempty"`
+	MaxRentalDays    int    `json:"max_rental_days"`
+	RentalTerms      string `json:"rental_terms"`
 
 	IsActive       bool       `json:"is_active"`
 	TakedownReason *string    `json:"takedown_reason,omitempty"`
@@ -64,7 +67,9 @@ type Listing struct {
 	Photos         []Photo  `json:"photos,omitempty"`
 	BlockedPeriods []Period `json:"blocked_periods,omitempty"`
 
-	OwnerVerified bool `json:"-"`
+	OwnerVerified bool `json:"owner_verified"`
+	// HiddenReason diisi bila listing tidak tampil di katalog.
+	HiddenReason string `json:"hidden_reason,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -77,6 +82,9 @@ type ListingInput struct {
 	CampusLocationID string `json:"campus_location_id"`
 	PricePerDay      int    `json:"price_per_day"`
 	ConditionPercent int    `json:"condition_percent"`
+	EstimatedValue   int    `json:"estimated_value"`
+	MaxRentalDays    int    `json:"max_rental_days"`
+	RentalTerms      string `json:"rental_terms"`
 }
 
 type BlockInput struct {
@@ -94,6 +102,9 @@ type SearchParams struct {
 	Sort     string
 	Limit    int
 	Offset   int
+
+	AvailableFrom string
+	AvailableTo   string
 }
 
 type Filter struct {
@@ -105,6 +116,11 @@ type Filter struct {
 	Sort         string
 	Limit        int
 	Offset       int
+
+	// Kosong berarti tanpa filter ketersediaan.
+	AvailableFrom string
+	AvailableTo   string
+	AvailableDays int
 }
 
 type ListingPage struct {
