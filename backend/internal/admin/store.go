@@ -71,7 +71,7 @@ func (s *PostgresStore) CreateReport(ctx context.Context, reporterID string, in 
 
 const reportSelect = `
 	SELECT r.id::text, r.reporter_id::text, u.name, coalesce(r.rental_id::text, ''),
-	       coalesce(r.listing_id::text, ''), r.type, r.subject, r.body, r.status,
+	       coalesce(r.listing_id::text, (SELECT rt.listing_id::text FROM rentals rt WHERE rt.id = r.rental_id), ''), r.type, r.subject, r.body, r.status,
 	       r.resolution_note, r.resolved_at, r.created_at, r.forwarded_at
 	  FROM reports r JOIN users u ON u.id = r.reporter_id`
 

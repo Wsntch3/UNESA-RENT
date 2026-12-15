@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unesarent/backend/internal/contact"
 	"unicode/utf8"
 
 	"unesarent/backend/internal/chatcrypto"
@@ -249,6 +250,9 @@ func (s *Service) Reject(ctx context.Context, ownerID, id, reason string) (Renta
 	if reason == "" {
 		return Rental{}, ErrReasonRequired
 	}
+	if err := rejectContact("reason", reason); err != nil {
+		return Rental{}, err
+	}
 
 	rental, err := s.loadForOwner(ctx, ownerID, id)
 	if err != nil {
@@ -278,6 +282,9 @@ func (s *Service) Cancel(ctx context.Context, userID, id, reason string) (Rental
 	}
 
 	reason = strings.TrimSpace(reason)
+	if err := rejectContact("reason", reason); err != nil {
+		return Rental{}, err
+	}
 	if rental.MyRole == "owner" {
 		if rental.Status != StatusApproved {
 			return Rental{}, ErrInvalidTransition
@@ -417,7 +424,7 @@ func (s *Service) SendMessage(ctx context.Context, userID, rentalID, body string
 			"body": fmt.Sprintf("Pesan harus 1-%d karakter", maxMessageLength),
 		}}
 	}
-	if containsContact(body) {
+	if contact.Contains(body) {
 		return Message{}, &ValidationError{Fields: map[string]string{
 			"body": "Jangan kirim nomor WA, akun media sosial, atau email di chat. Atur COD lewat chat ini saja.",
 		}}
@@ -792,6 +799,9 @@ func (s *Service) Handover(ctx context.Context, userID, rentalID, note string, p
 	if rentalItem.RenterConfirmedAt == nil {
 		return Document{}, ErrAgreementUnconfirmed
 	}
+	if err := rejectContact("note", note); err != nil {
+		return Document{}, err
+	}
 	if mimeType != "image/jpeg" && mimeType != "image/png" {
 		return Document{}, &ValidationError{Fields: map[string]string{"file": "Bukti harus JPG atau PNG"}}
 	}
@@ -834,6 +844,9 @@ func (s *Service) Return(ctx context.Context, userID, rentalID, note string, pro
 	if rentalItem.MyRole != "renter" || rentalItem.Status != StatusApproved {
 		return Document{}, ErrForbidden
 	}
+	if err := rejectContact("note", note); err != nil {
+		return Document{}, err
+	}
 	if mimeType != "image/jpeg" && mimeType != "image/png" {
 		return Document{}, &ValidationError{Fields: map[string]string{"file": "Bukti harus JPG atau PNG"}}
 	}
@@ -871,6 +884,9 @@ func (s *Service) Settle(ctx context.Context, userID, rentalID string, in CODSet
 	}
 	if in.AmountPaid <= 0 || in.AmountPaid > maxAmountPaid {
 		return Document{}, &ValidationError{Fields: map[string]string{"amount_paid": "Masukkan jumlah yang dibayar, lebih dari Rp0"}}
+	}
+	if err := rejectContact("notes", in.Notes); err != nil {
+		return Document{}, err
 	}
 	in.PaymentMethod = strings.ToLower(strings.TrimSpace(in.PaymentMethod))
 	if in.PaymentMethod != "cash" {
@@ -1099,4 +1115,11 @@ func ptr(raw string) *string {
 		return nil
 	}
 	return &raw
+}
+
+func rejectContact(field, text string) error {
+	if contact.Contains(text) {
+		return &ValidationError{Fields: map[string]string{field: "Jangan cantumkan nomor WA, akun media sosial, atau email"}}
+	}
+	return nil
 }

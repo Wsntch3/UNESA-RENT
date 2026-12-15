@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unesarent/backend/internal/reqmeta"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -182,9 +183,9 @@ func (s *PostgresStore) LogAction(ctx context.Context, actorID, action, targetID
 	}
 
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO moderation_actions (actor_id, action, target_type, target_id, reason)
-		VALUES ($1::uuid, $2, 'ktm_verification', $3::uuid, $4)`,
-		strings.TrimSpace(actorID), action, strings.TrimSpace(targetID), reasonArg,
+		INSERT INTO moderation_actions (actor_id, action, target_type, target_id, reason, metadata)
+		VALUES ($1::uuid, $2, 'ktm_verification', $3::uuid, $4, $5::jsonb)`,
+		strings.TrimSpace(actorID), action, strings.TrimSpace(targetID), reasonArg, reqmeta.JSON(ctx),
 	)
 	return err
 }

@@ -95,6 +95,10 @@ export default function AdminRentals() {
   const stats = statsQuery.data?.stats || {}
   const rental = detailQuery.data?.rental || null
   const documents = documentsQuery.data?.documents || []
+  // Confirming re-issues the agreement; admins keep both copies, so tell them apart.
+  const latestAgreementAt = documents
+    .filter((doc) => doc.type === 'agreement')
+    .reduce((latest, doc) => (doc.created_at > latest ? doc.created_at : latest), '')
   const messages = messagesQuery.data?.messages || []
 
   const changeFilter = (setter, value) => {
@@ -511,7 +515,10 @@ export default function AdminRentals() {
                 <div className="party" key={doc.id}>
                   <span className="stat-icon"><Icon name={doc.type === 'cod_receipt' ? 'receipt_long' : 'description'} /></span>
                   <div className="party-body">
-                    <div className="party-name">{DOCUMENT_LABELS[doc.type] || doc.type}</div>
+                    <div className="party-name">
+                      {DOCUMENT_LABELS[doc.type] || doc.type}
+                      {doc.type === 'agreement' && doc.created_at < latestAgreementAt ? ' (versi awal)' : ''}
+                    </div>
                     <div className="party-meta">
                       {formatDateTime(doc.created_at)} · {fileSize(doc.size_bytes)}
                     </div>

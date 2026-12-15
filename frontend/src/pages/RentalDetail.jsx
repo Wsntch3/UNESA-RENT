@@ -692,7 +692,8 @@ export default function RentalDetail({ id }) {
   const rental = data?.rental || null
   const codQuery = useApi(async () => {
     // COD data only exists once the owner has approved.
-    if (!['approved', 'completed', 'cancelled'].includes(rental?.status)) return null
+    // A rental cancelled before approval never had COD data.
+    if (!rental?.approved_at || !['approved', 'completed', 'cancelled'].includes(rental.status)) return null
     try {
       const result = await rentalApi.cod(id)
       return result?.cod || null
