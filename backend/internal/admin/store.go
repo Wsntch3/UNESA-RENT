@@ -408,7 +408,7 @@ func (s *PostgresStore) Audit(ctx context.Context, f AuditFilter) ([]AuditEntry,
 	}
 	union := `
 		SELECT m.id::text, m.actor_id::text, coalesce(u.name, '') AS actor_name, m.action, m.target_type,
-		       m.target_id::text, coalesce(m.reason, '') AS reason, ''::text AS ip_address, m.created_at
+		       m.target_id::text, coalesce(m.reason, '') AS reason, coalesce(m.metadata->>'ip', '') AS ip_address, m.created_at
 		  FROM moderation_actions m LEFT JOIN users u ON u.id = m.actor_id
 		 WHERE ` + render("m.", "actor_id") + `
 		UNION ALL

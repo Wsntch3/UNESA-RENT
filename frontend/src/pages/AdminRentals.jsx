@@ -20,6 +20,7 @@ import {
   Modal,
   StatCard,
 } from '../components/ui'
+import { DOCUMENT_LABELS, documentFilename } from '../lib/documents'
 
 const LIMIT = 10
 
@@ -31,24 +32,6 @@ const STATUS_FILTERS = [
   { value: 'rejected', label: 'Ditolak' },
   { value: 'cancelled', label: 'Dibatalkan' },
 ]
-
-const DOCUMENT_LABELS = {
-  agreement: 'Surat Perjanjian',
-  handover_proof: 'Bukti Serah Terima',
-  return_proof: 'Bukti Pengembalian',
-  cod_receipt: 'Kuitansi COD',
-  other: 'Dokumen Tambahan',
-}
-
-function documentFilename(type) {
-  switch (type) {
-    case 'agreement': return 'surat-perjanjian-sewa.pdf'
-    case 'cod_receipt': return 'kuitansi-cod.pdf'
-    case 'handover_proof': return 'bukti-serah-terima.jpg'
-    case 'return_proof': return 'bukti-pengembalian.jpg'
-    default: return 'dokumen-rental.pdf'
-  }
-}
 
 export default function AdminRentals() {
   const [status, setStatus] = useState('')
@@ -182,7 +165,7 @@ export default function AdminRentals() {
     setModalError(null)
     try {
       const url = await rentalApi.adminDocumentBlobUrl(detailID, docTarget.id, reason.trim())
-      saveBlobUrl(url, documentFilename(docTarget.type))
+      saveBlobUrl(url, documentFilename(docTarget.type, docTarget.mime_type))
       setDocTarget(null)
       setReason('')
       setFeedback({

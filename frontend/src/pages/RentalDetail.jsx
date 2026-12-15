@@ -22,6 +22,7 @@ import {
   Loading,
   Modal,
 } from '../components/ui'
+import { DOCUMENT_LABELS, documentFilename } from '../lib/documents'
 
 function ChatPanel({ rentalId, canChat, user }) {
   const [messages, setMessages] = useState([])
@@ -228,25 +229,10 @@ function ChatPanel({ rentalId, canChat, user }) {
   )
 }
 
-const DOCUMENT_LABELS = {
-  agreement: 'Surat Perjanjian',
-  handover_proof: 'Bukti Serah Terima',
-  return_proof: 'Bukti Pengembalian',
-  cod_receipt: 'Kuitansi COD',
-  signed_agreement: 'Perjanjian Bertanda Tangan',
-  other: 'Dokumen Tambahan',
-}
-
-function documentFilename(type, mimeType = '') {
-  const ext = { 'image/png': 'png', 'image/jpeg': 'jpg' }[mimeType] || 'pdf'
-  switch (type) {
-    case 'signed_agreement': return `perjanjian-bertanda-tangan.${ext}`
-    case 'agreement': return 'surat-perjanjian-sewa.pdf'
-    case 'cod_receipt': return 'kuitansi-cod.pdf'
-    case 'handover_proof': return 'bukti-serah-terima.jpg'
-    case 'return_proof': return 'bukti-pengembalian.jpg'
-    default: return 'dokumen-rental.pdf'
-  }
+const COD_IDLE_LABELS = {
+  pending: 'COD belum dimulai',
+  rejected: 'Tanpa COD',
+  cancelled: 'COD dibatalkan',
 }
 
 function validateProof(file) {
@@ -450,7 +436,7 @@ function CODPanel({ rentalId, rental, cod, onChanged }) {
         </div>
         <span className={`badge ${codComplete ? 'badge-success' : 'badge-muted'}`}>
           <Icon name={codComplete ? 'task_alt' : 'hourglass_top'} size={13} />
-          {codComplete ? 'COD lengkap' : 'COD berjalan'}
+          {codComplete ? 'COD lengkap' : COD_IDLE_LABELS[rental?.status] || 'COD berjalan'}
         </span>
       </div>
 
