@@ -2,6 +2,13 @@ import { getToken } from '../auth/tokenStorage'
 
 const BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
+// A single invalid field explains more than the generic "data tidak valid".
+function errorMessage(apiError, status) {
+  const details = Object.values(apiError?.fields || {})
+  if (details.length === 1) return details[0]
+  return apiError?.message || `Request gagal (HTTP ${status})`
+}
+
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'unknown_error', fields } = {}) {
     super(message)
@@ -35,7 +42,7 @@ async function throwIfNotOk(response) {
   if (response.ok) return
   const data = await readJson(response)
   const apiError = data?.error
-  throw new ApiError(apiError?.message || `Request gagal (HTTP ${response.status})`, {
+  throw new ApiError(errorMessage(apiError, response.status), {
     status: response.status,
     code: apiError?.code || 'http_error',
     fields: apiError?.fields,
@@ -70,7 +77,7 @@ export async function request(path, { method = 'GET', body, auth = true, signal 
   const data = await readJson(response)
   if (!response.ok) {
     const apiError = data?.error
-    throw new ApiError(apiError?.message || `Request gagal (HTTP ${response.status})`, {
+    throw new ApiError(errorMessage(apiError, response.status), {
       status: response.status,
       code: apiError?.code || 'http_error',
       fields: apiError?.fields,

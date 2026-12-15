@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unesarent/backend/internal/contact"
 	"unicode/utf8"
 )
 
@@ -468,6 +469,11 @@ func validateListingInput(in ListingInput) (ListingInput, error) {
 	}
 	if word := prohibitedItem(in.Title, in.Description); word != "" {
 		fields["title"] = "Barang terlarang tidak boleh disewakan (terdeteksi: " + strings.ToLower(word) + ")"
+	}
+	for field, text := range map[string]string{"title": in.Title, "description": in.Description, "rental_terms": in.RentalTerms} {
+		if contact.Contains(text) {
+			fields[field] = "Jangan cantumkan nomor WA, akun media sosial, atau email"
+		}
 	}
 	if !uuidPattern.MatchString(in.CategoryID) {
 		fields["category_id"] = "Kategori tidak valid"

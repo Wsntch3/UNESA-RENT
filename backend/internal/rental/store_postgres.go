@@ -93,7 +93,7 @@ func (s *PostgresStore) ListingInfo(ctx context.Context, listingID string) (List
 	var info ListingInfo
 	err := s.pool.QueryRow(ctx, `
 		SELECT l.owner_id::text,
-		       l.is_active AND is_ktm_verified(l.owner_id)
+		       l.is_active AND is_ktm_verified(l.owner_id) AND l.price_per_day <= 500000
 		           AND EXISTS (SELECT 1 FROM listing_photos p WHERE p.listing_id = l.id),
 		       l.price_per_day,
 		       l.max_rental_days

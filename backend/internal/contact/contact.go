@@ -1,4 +1,5 @@
-package rental
+// Package contact mendeteksi kontak pribadi di teks yang dibaca pengguna lain.
+package contact
 
 import (
 	"regexp"
@@ -19,14 +20,14 @@ var contactPatterns = []*regexp.Regexp{
 }
 
 // Angka yang dieja ("nol delapan ...") dibaca sebagai digit agar tetap terdeteksi.
-var digitWord = regexp.MustCompile(`(?i)\b(?:nol|kosong|enol|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\b`)
+var digitWord = regexp.MustCompile(`(?i)\b(?:nol|kosong|enol|satu|dua|tiga|empat|lima|enam|tujuh|delapan|lapan|sembilan)\b`)
 
 var digitOf = map[string]string{
 	"nol": "0", "kosong": "0", "enol": "0", "satu": "1", "dua": "2", "tiga": "3",
-	"empat": "4", "lima": "5", "enam": "6", "tujuh": "7", "delapan": "8", "sembilan": "9",
+	"empat": "4", "lima": "5", "enam": "6", "tujuh": "7", "delapan": "8", "lapan": "8", "sembilan": "9",
 }
 
-func containsContact(body string) bool {
+func Contains(body string) bool {
 	body = digitWord.ReplaceAllStringFunc(body, func(w string) string { return digitOf[strings.ToLower(w)] })
 	for _, p := range contactPatterns {
 		if p.MatchString(body) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unesarent/backend/internal/reqmeta"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -60,6 +61,7 @@ const listingFrom = `
 const publicWhere = `
 	l.is_active
 	AND is_ktm_verified(l.owner_id)
+	AND l.price_per_day <= 500000
 	AND ($1 = '' OR l.title ILIKE '%' || $1 || '%')
 	AND ($2 = '' OR c.slug = $2)
 	AND ($3 = '' OR l.campus_location_id = NULLIF($3, '')::uuid)
@@ -457,9 +459,9 @@ func (s *PostgresStore) LogAction(ctx context.Context, actorID, action, targetID
 	}
 
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO moderation_actions (actor_id, action, target_type, target_id, reason)
-		VALUES ($1::uuid, $2, 'listing', $3::uuid, $4)`,
-		strings.TrimSpace(actorID), action, strings.TrimSpace(targetID), reasonArg,
+		INSERT INTO moderation_actions (actor_id, action, target_type, target_id, reason, metadata)
+		VALUES ($1::uuid, $2, 'listing', $3::uuid, $4, $5::jsonb)`,
+		strings.TrimSpace(actorID), action, strings.TrimSpace(targetID), reasonArg, reqmeta.JSON(ctx),
 	)
 	return err
 }

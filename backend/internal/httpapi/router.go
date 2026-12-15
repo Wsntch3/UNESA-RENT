@@ -150,5 +150,5 @@ func NewRouter(cfg config.Config, authHandler *AuthHandler, ktmHandler *KTMHandl
 		mux.Handle("GET /api/admin/stats", requireAuth(requireAdmin(http.HandlerFunc(adminHandler.Stats))))
 	}
 
-	return CORS(cfg.CORSOrigins)(Recover(Logger(SecurityHeaders(mux))))
+	return CORS(cfg.CORSOrigins)(Recover(Logger(SecurityHeaders(Inbound(cfg.TrustedProxy)(mux)))))
 }

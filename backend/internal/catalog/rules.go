@@ -34,6 +34,8 @@ func hiddenReason(l Listing) string {
 		return "KTM belum terverifikasi atau sudah dicabut"
 	case l.CoverPhoto == nil && len(l.Photos) == 0:
 		return "Belum ada foto"
+	case l.PricePerDay > maxEstimatedValue:
+		return "Harga sewa di atas Rp500.000, ubah harganya"
 	default:
 		return ""
 	}
