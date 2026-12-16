@@ -341,6 +341,13 @@ ol {
   text-decoration: none;
 }
 
+.brand-logo {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: block;
+}
+
 .brand-mark {
   width: 34px;
   height: 34px;

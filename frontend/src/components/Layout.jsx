@@ -116,9 +116,7 @@ export function Layout({ children }) {
       <header className="site-nav" ref={navRef}>
         <div className="container nav-inner">
           <Link to="/" className="brand">
-            <span className="brand-mark">
-              <Icon name="handyman" filled />
-            </span>
+            <img className="brand-logo" src="/favicon.svg" alt="" width="36" height="36" />
             <span>
               UNESA<span className="brand-accent">Rent</span>
             </span>
